@@ -1,9 +1,11 @@
-"""Helpers shared by the gRPC clients (peers and Comparison Server)."""
+"""Helpers shared by the gRPC clients (replicas, coordinator, bankClient)."""
 
 from contextlib import contextmanager
 
 import grpc
 
+import bank
+import mpcomm_pb2
 import mpcomm_pb2_grpc
 from constMP import (
     GROUPMNGR_ADDR,
@@ -29,14 +31,39 @@ def group_manager():
                    mpcomm_pb2_grpc.GroupManagerStub)
 
 
-def comparison_server():
+def coordinator():
     return connect(SERVER_ADDR, SERVER_RPC_PORT,
-                   mpcomm_pb2_grpc.ComparisonServerStub)
+                   mpcomm_pb2_grpc.CoordinatorStub)
 
 
 def peer(peer_info):
     return connect(peer_info["host"], peer_info["rpc_port"],
                    mpcomm_pb2_grpc.PeerStub)
+
+
+def list_peers(timeout):
+    """Membros atuais do grupo, na ordem de registro.
+
+    O id de cada réplica é a posição dela nesta lista.
+    """
+    with group_manager() as stub:
+        reply = stub.ListPeers(mpcomm_pb2.Empty(), timeout=timeout)
+    return [{"id": index, "host": p.host, "udp_port": p.udp_port,
+             "rpc_port": p.rpc_port}
+            for index, p in enumerate(reply.peers)]
+
+
+def command_from_proto(message):
+    """Command (protobuf) -> dict do banco, só com os campos da operação."""
+    op = message.op.upper()
+    command = {"op": op}
+    for field in bank.FIELDS.get(op, ()):
+        command[field] = getattr(message, field)
+    return command
+
+
+def command_to_proto(command):
+    return mpcomm_pb2.Command(**command)
 
 
 def describe_error(error):

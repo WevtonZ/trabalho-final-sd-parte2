@@ -1,4 +1,4 @@
-"""Shared configuration for the MPComm experiment.
+"""Shared configuration for the replicated bank (MPComm).
 
 Every setting can be overridden with an environment variable. The defaults
 preserve the ports used by the original project, while the addresses default
@@ -37,7 +37,7 @@ RPC_CALL_TIMEOUT = float(os.getenv("RPC_CALL_TIMEOUT", "10"))
 # Estes valores são lidos por cada peer, então podem ser diferentes em cada
 # terminal (por exemplo, só um peer com enlace ruim).
 
-# Pausa aleatória entre duas mensagens enviadas, em milissegundos.
+# Pausa aleatória entre duas operações geradas, em milissegundos.
 # Com 0 e 0 o peer envia em rajada, o que pode estourar o buffer do receptor.
 PEER_SEND_MIN_MS = _env_float("PEER_SEND_MIN_MS", 10)
 PEER_SEND_MAX_MS = _env_float("PEER_SEND_MAX_MS", 100)
@@ -54,3 +54,8 @@ UDP_MAX_RETRIES = _env_int("UDP_MAX_RETRIES", 30)
 # Tamanho do buffer de recepção do socket UDP, em bytes; 0 usa o padrão do SO.
 UDP_RCVBUF = _env_int("UDP_RCVBUF", 0)
 
+# --- Banco replicado (Parte 2) ---------------------------------------------
+# Toda rodada começa com BANK_ACCOUNTS contas de BANK_INITIAL_CENTS centavos.
+# Os valores precisam ser iguais em todas as réplicas e no bankClient.
+BANK_ACCOUNTS = _env_int("BANK_ACCOUNTS", 10)
+BANK_INITIAL_CENTS = _env_int("BANK_INITIAL_CENTS", 100_000)  # R$ 1000,00

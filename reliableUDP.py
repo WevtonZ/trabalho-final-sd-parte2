@@ -2,7 +2,7 @@
 
 Formato dos pacotes (JSON, um por datagrama):
 
-    {"t": "DATA",  "exp": 3, "src": 1, "seq": 7, "dst": 2}
+    {"t": "DATA",  "exp": 3, "src": 1, "seq": 7, "dst": 2, "body": {...}}
     {"t": "ACK",   "exp": 3, "src": 2, "seq": 7, "dst": 2, "ack_t": "DATA"}
 
 - ``t``: tipo. READY (handshake), DATA (mensagem do experimento) e STOP
@@ -14,6 +14,8 @@ Formato dos pacotes (JSON, um por datagrama):
 - ``dst``: índice do destinatário na lista de peers *de quem enviou*. O ACK
   devolve o mesmo valor, então o remetente sabe qual envio foi confirmado sem
   depender de o destinatário conhecer a própria posição nessa lista.
+- ``body``: conteúdo da aplicação (objeto JSON), opcional e só no DATA. Este
+  módulo não interpreta o conteúdo; no banco replicado, é o comando.
 
 Quem envia guarda cada pacote confiável em ``_pending`` até receber o ACK.
 Uma thread reenvia o que passou do prazo, dobrando o prazo a cada tentativa
@@ -27,7 +29,7 @@ entregue exatamente uma vez.
 
 Este módulo não ordena as mensagens: um DATA retransmitido chega depois de
 DATAs posteriores do mesmo remetente. A ordenação FIFO fica na camada acima,
-na fila de espera do ``MessageHandler`` (peerCommunicatorUDP.py).
+na fila de espera do ``MessageHandler`` (replica.py).
 """
 
 import json
@@ -62,6 +64,9 @@ def decode(raw):
             if not isinstance(packet[field], int):
                 return None
         if packet["t"] == ACK and packet.get("ack_t") not in RELIABLE_TYPES:
+            return None
+        if "body" in packet and (packet["t"] != DATA
+                                 or not isinstance(packet["body"], dict)):
             return None
         return packet
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -140,14 +145,16 @@ class ReliableChannel:
 
     # --- envio -------------------------------------------------------------
 
-    def multicast(self, packet_type, seq):
+    def multicast(self, packet_type, seq, body=None):
         """Envia um pacote confiável a todos os peers (inclusive a si)."""
         for dst in range(len(self.addresses)):
-            self._send_reliable(dst, packet_type, seq)
+            self._send_reliable(dst, packet_type, seq, body)
 
-    def _send_reliable(self, dst, packet_type, seq):
+    def _send_reliable(self, dst, packet_type, seq, body=None):
         packet = {"t": packet_type, "exp": self.experiment_id,
                   "src": self.my_id, "seq": seq, "dst": dst}
+        if body is not None:
+            packet["body"] = body
         pending = _Pending(encode(packet), self.addresses[dst],
                            self.retransmit_timeout)
         with self._lock:

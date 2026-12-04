@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cmpcomm.proto\x12\x06mpcomm\"\x07\n\x05\x45mpty\"\x18\n\x05Reply\x12\x0f\n\x07message\x18\x01 \x01(\t\"<\n\x08PeerInfo\x12\x0c\n\x04host\x18\x01 \x01(\t\x12\x10\n\x08udp_port\x18\x02 \x01(\x05\x12\x10\n\x08rpc_port\x18\x03 \x01(\x05\"+\n\x08PeerList\x12\x1f\n\x05peers\x18\x01 \x03(\x0b\x32\x10.mpcomm.PeerInfo\"L\n\x0ePrepareRequest\x12\x0f\n\x07peer_id\x18\x01 \x01(\x05\x12\x12\n\nn_messages\x18\x02 \x01(\x05\x12\x15\n\rexperiment_id\x18\x03 \x01(\x05\"*\n\x08LogEntry\x12\x0e\n\x06sender\x18\x01 \x01(\x05\x12\x0e\n\x06number\x18\x02 \x01(\x05\"\x9f\x01\n\tPeerStats\x12\x11\n\tdata_sent\x18\x01 \x01(\x05\x12\x17\n\x0fretransmissions\x18\x02 \x01(\x05\x12\x17\n\x0fsimulated_drops\x18\x03 \x01(\x05\x12\x11\n\tacks_sent\x18\x04 \x01(\x05\x12\x15\n\racks_received\x18\x05 \x01(\x05\x12\x12\n\nduplicates\x18\x06 \x01(\x05\x12\x0f\n\x07gave_up\x18\x07 \x01(\x05\"y\n\nLogRequest\x12\x0f\n\x07peer_id\x18\x01 \x01(\x05\x12\x15\n\rexperiment_id\x18\x02 \x01(\x05\x12!\n\x07\x65ntries\x18\x03 \x03(\x0b\x32\x10.mpcomm.LogEntry\x12 \n\x05stats\x18\x04 \x01(\x0b\x32\x11.mpcomm.PeerStats2\xbe\x01\n\x0cGroupManager\x12+\n\x08Register\x12\x10.mpcomm.PeerInfo\x1a\r.mpcomm.Reply\x12,\n\tListPeers\x12\r.mpcomm.Empty\x1a\x10.mpcomm.PeerList\x12-\n\nUnregister\x12\x10.mpcomm.PeerInfo\x1a\r.mpcomm.Reply\x12$\n\x04Stop\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply2\xa4\x01\n\x04Peer\x12:\n\x11PrepareExperiment\x12\x16.mpcomm.PrepareRequest\x1a\r.mpcomm.Reply\x12/\n\x0fStartExperiment\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply\x12/\n\x0f\x41\x62ortExperiment\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply2B\n\x10\x43omparisonServer\x12.\n\tSubmitLog\x12\x12.mpcomm.LogRequest\x1a\r.mpcomm.Replyb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cmpcomm.proto\x12\x06mpcomm\"\x07\n\x05\x45mpty\"\x18\n\x05Reply\x12\x0f\n\x07message\x18\x01 \x01(\t\"<\n\x08PeerInfo\x12\x0c\n\x04host\x18\x01 \x01(\t\x12\x10\n\x08udp_port\x18\x02 \x01(\x05\x12\x10\n\x08rpc_port\x18\x03 \x01(\x05\"+\n\x08PeerList\x12\x1f\n\x05peers\x18\x01 \x03(\x0b\x32\x10.mpcomm.PeerInfo\"j\n\x0ePrepareRequest\x12\x0f\n\x07peer_id\x18\x01 \x01(\x05\x12\x15\n\rexperiment_id\x18\x02 \x01(\x05\x12\r\n\x05n_ops\x18\x03 \x01(\x05\x12\x0c\n\x04seed\x18\x04 \x01(\x03\x12\x13\n\x0binteractive\x18\x05 \x01(\x08\"\\\n\x07\x43ommand\x12\n\n\x02op\x18\x01 \x01(\t\x12\x0f\n\x07\x61\x63\x63ount\x18\x02 \x01(\x05\x12\x0e\n\x06target\x18\x03 \x01(\x05\x12\x0e\n\x06\x61mount\x18\x04 \x01(\x03\x12\x14\n\x0c\x62\x61sis_points\x18\x05 \x01(\x05\"P\n\x0c\x43ommandReply\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\x12\x0e\n\x06sender\x18\x03 \x01(\x05\x12\x0e\n\x06number\x18\x04 \x01(\x05\"y\n\nQueryReply\x12\x0f\n\x07peer_id\x18\x01 \x01(\x05\x12\x15\n\rexperiment_id\x18\x02 \x01(\x05\x12\x10\n\x08\x62\x61lances\x18\x03 \x03(\x03\x12\x0e\n\x06\x64igest\x18\x04 \x01(\t\x12\x0f\n\x07\x61pplied\x18\x05 \x01(\x05\x12\x10\n\x08\x66inished\x18\x06 \x01(\x08\"R\n\tAppliedOp\x12\x0e\n\x06sender\x18\x01 \x01(\x05\x12\x0e\n\x06number\x18\x02 \x01(\x05\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x03 \x01(\x08\x12\x13\n\x0b\x64\x65scription\x18\x04 \x01(\t\"\x9f\x01\n\tPeerStats\x12\x11\n\tdata_sent\x18\x01 \x01(\x05\x12\x17\n\x0fretransmissions\x18\x02 \x01(\x05\x12\x17\n\x0fsimulated_drops\x18\x03 \x01(\x05\x12\x11\n\tacks_sent\x18\x04 \x01(\x05\x12\x15\n\racks_received\x18\x05 \x01(\x05\x12\x12\n\nduplicates\x18\x06 \x01(\x05\x12\x0f\n\x07gave_up\x18\x07 \x01(\x05\"\xbf\x01\n\x0bStateReport\x12\x0f\n\x07peer_id\x18\x01 \x01(\x05\x12\x15\n\rexperiment_id\x18\x02 \x01(\x05\x12\x12\n\noriginated\x18\x03 \x01(\x05\x12\"\n\x07\x61pplied\x18\x04 \x03(\x0b\x32\x11.mpcomm.AppliedOp\x12\x10\n\x08\x62\x61lances\x18\x05 \x03(\x03\x12\x0e\n\x06\x64igest\x18\x06 \x01(\t\x12 \n\x05stats\x18\x07 \x01(\x0b\x32\x11.mpcomm.PeerStats\x12\x0c\n\x04held\x18\x08 \x01(\x05\x32\xbe\x01\n\x0cGroupManager\x12+\n\x08Register\x12\x10.mpcomm.PeerInfo\x1a\r.mpcomm.Reply\x12,\n\tListPeers\x12\r.mpcomm.Empty\x1a\x10.mpcomm.PeerList\x12-\n\nUnregister\x12\x10.mpcomm.PeerInfo\x1a\r.mpcomm.Reply\x12$\n\x04Stop\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply2\xe0\x02\n\x04Peer\x12:\n\x11PrepareExperiment\x12\x16.mpcomm.PrepareRequest\x1a\r.mpcomm.Reply\x12/\n\x0fStartExperiment\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply\x12\x30\n\x10\x46inishExperiment\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply\x12/\n\x0f\x41\x62ortExperiment\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply\x12\x36\n\rSubmitCommand\x12\x0f.mpcomm.Command\x1a\x14.mpcomm.CommandReply\x12*\n\x05Query\x12\r.mpcomm.Empty\x1a\x12.mpcomm.QueryReply\x12$\n\x04Stop\x12\r.mpcomm.Empty\x1a\r.mpcomm.Reply2A\n\x0b\x43oordinator\x12\x32\n\x0cSubmitReport\x12\x13.mpcomm.StateReport\x1a\r.mpcomm.Replyb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -40,17 +40,23 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_PEERLIST']._serialized_start=121
   _globals['_PEERLIST']._serialized_end=164
   _globals['_PREPAREREQUEST']._serialized_start=166
-  _globals['_PREPAREREQUEST']._serialized_end=242
-  _globals['_LOGENTRY']._serialized_start=244
-  _globals['_LOGENTRY']._serialized_end=286
-  _globals['_PEERSTATS']._serialized_start=289
-  _globals['_PEERSTATS']._serialized_end=448
-  _globals['_LOGREQUEST']._serialized_start=450
-  _globals['_LOGREQUEST']._serialized_end=571
-  _globals['_GROUPMANAGER']._serialized_start=574
-  _globals['_GROUPMANAGER']._serialized_end=764
-  _globals['_PEER']._serialized_start=767
-  _globals['_PEER']._serialized_end=931
-  _globals['_COMPARISONSERVER']._serialized_start=933
-  _globals['_COMPARISONSERVER']._serialized_end=999
+  _globals['_PREPAREREQUEST']._serialized_end=272
+  _globals['_COMMAND']._serialized_start=274
+  _globals['_COMMAND']._serialized_end=366
+  _globals['_COMMANDREPLY']._serialized_start=368
+  _globals['_COMMANDREPLY']._serialized_end=448
+  _globals['_QUERYREPLY']._serialized_start=450
+  _globals['_QUERYREPLY']._serialized_end=571
+  _globals['_APPLIEDOP']._serialized_start=573
+  _globals['_APPLIEDOP']._serialized_end=655
+  _globals['_PEERSTATS']._serialized_start=658
+  _globals['_PEERSTATS']._serialized_end=817
+  _globals['_STATEREPORT']._serialized_start=820
+  _globals['_STATEREPORT']._serialized_end=1011
+  _globals['_GROUPMANAGER']._serialized_start=1014
+  _globals['_GROUPMANAGER']._serialized_end=1204
+  _globals['_PEER']._serialized_start=1207
+  _globals['_PEER']._serialized_end=1559
+  _globals['_COORDINATOR']._serialized_start=1561
+  _globals['_COORDINATOR']._serialized_end=1626
 # @@protoc_insertion_point(module_scope)

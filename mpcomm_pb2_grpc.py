@@ -26,7 +26,7 @@ if _version_not_supported:
 
 
 class GroupManagerStub:
-    """Cadastro de peers. Clientes: peers e Comparison Server.
+    """Cadastro das réplicas. Clientes: réplicas, coordenador e bankClient.
     """
 
     def __init__(self, channel):
@@ -58,7 +58,7 @@ class GroupManagerStub:
 
 
 class GroupManagerServicer:
-    """Cadastro de peers. Clientes: peers e Comparison Server.
+    """Cadastro das réplicas. Clientes: réplicas, coordenador e bankClient.
     """
 
     def Register(self, request, context):
@@ -117,7 +117,7 @@ def add_GroupManagerServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class GroupManager:
-    """Cadastro de peers. Clientes: peers e Comparison Server.
+    """Cadastro das réplicas. Clientes: réplicas, coordenador e bankClient.
     """
 
     @staticmethod
@@ -230,8 +230,7 @@ class GroupManager:
 
 
 class PeerStub:
-    """Controle do experimento em cada peer. Cliente: Comparison Server.
-    """
+    """Missing associated documentation comment in .proto file."""
 
     def __init__(self, channel):
         """Constructor.
@@ -249,16 +248,35 @@ class PeerStub:
                 request_serializer=mpcomm__pb2.Empty.SerializeToString,
                 response_deserializer=mpcomm__pb2.Reply.FromString,
                 _registered_method=True)
+        self.FinishExperiment = channel.unary_unary(
+                '/mpcomm.Peer/FinishExperiment',
+                request_serializer=mpcomm__pb2.Empty.SerializeToString,
+                response_deserializer=mpcomm__pb2.Reply.FromString,
+                _registered_method=True)
         self.AbortExperiment = channel.unary_unary(
                 '/mpcomm.Peer/AbortExperiment',
+                request_serializer=mpcomm__pb2.Empty.SerializeToString,
+                response_deserializer=mpcomm__pb2.Reply.FromString,
+                _registered_method=True)
+        self.SubmitCommand = channel.unary_unary(
+                '/mpcomm.Peer/SubmitCommand',
+                request_serializer=mpcomm__pb2.Command.SerializeToString,
+                response_deserializer=mpcomm__pb2.CommandReply.FromString,
+                _registered_method=True)
+        self.Query = channel.unary_unary(
+                '/mpcomm.Peer/Query',
+                request_serializer=mpcomm__pb2.Empty.SerializeToString,
+                response_deserializer=mpcomm__pb2.QueryReply.FromString,
+                _registered_method=True)
+        self.Stop = channel.unary_unary(
+                '/mpcomm.Peer/Stop',
                 request_serializer=mpcomm__pb2.Empty.SerializeToString,
                 response_deserializer=mpcomm__pb2.Reply.FromString,
                 _registered_method=True)
 
 
 class PeerServicer:
-    """Controle do experimento em cada peer. Cliente: Comparison Server.
-    """
+    """Missing associated documentation comment in .proto file."""
 
     def PrepareExperiment(self, request, context):
         """Missing associated documentation comment in .proto file."""
@@ -272,7 +290,32 @@ class PeerServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def FinishExperiment(self, request, context):
+        """fim da rodada interativa
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def AbortExperiment(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SubmitCommand(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Query(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Stop(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -291,8 +334,28 @@ def add_PeerServicer_to_server(servicer, server):
                     request_deserializer=mpcomm__pb2.Empty.FromString,
                     response_serializer=mpcomm__pb2.Reply.SerializeToString,
             ),
+            'FinishExperiment': grpc.unary_unary_rpc_method_handler(
+                    servicer.FinishExperiment,
+                    request_deserializer=mpcomm__pb2.Empty.FromString,
+                    response_serializer=mpcomm__pb2.Reply.SerializeToString,
+            ),
             'AbortExperiment': grpc.unary_unary_rpc_method_handler(
                     servicer.AbortExperiment,
+                    request_deserializer=mpcomm__pb2.Empty.FromString,
+                    response_serializer=mpcomm__pb2.Reply.SerializeToString,
+            ),
+            'SubmitCommand': grpc.unary_unary_rpc_method_handler(
+                    servicer.SubmitCommand,
+                    request_deserializer=mpcomm__pb2.Command.FromString,
+                    response_serializer=mpcomm__pb2.CommandReply.SerializeToString,
+            ),
+            'Query': grpc.unary_unary_rpc_method_handler(
+                    servicer.Query,
+                    request_deserializer=mpcomm__pb2.Empty.FromString,
+                    response_serializer=mpcomm__pb2.QueryReply.SerializeToString,
+            ),
+            'Stop': grpc.unary_unary_rpc_method_handler(
+                    servicer.Stop,
                     request_deserializer=mpcomm__pb2.Empty.FromString,
                     response_serializer=mpcomm__pb2.Reply.SerializeToString,
             ),
@@ -305,8 +368,7 @@ def add_PeerServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class Peer:
-    """Controle do experimento em cada peer. Cliente: Comparison Server.
-    """
+    """Missing associated documentation comment in .proto file."""
 
     @staticmethod
     def PrepareExperiment(request,
@@ -363,6 +425,33 @@ class Peer:
             _registered_method=True)
 
     @staticmethod
+    def FinishExperiment(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mpcomm.Peer/FinishExperiment',
+            mpcomm__pb2.Empty.SerializeToString,
+            mpcomm__pb2.Reply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def AbortExperiment(request,
             target,
             options=(),
@@ -389,56 +478,8 @@ class Peer:
             metadata,
             _registered_method=True)
 
-
-class ComparisonServerStub:
-    """Coleta dos logs. Clientes: peers.
-    """
-
-    def __init__(self, channel):
-        """Constructor.
-
-        Args:
-            channel: A grpc.Channel.
-        """
-        self.SubmitLog = channel.unary_unary(
-                '/mpcomm.ComparisonServer/SubmitLog',
-                request_serializer=mpcomm__pb2.LogRequest.SerializeToString,
-                response_deserializer=mpcomm__pb2.Reply.FromString,
-                _registered_method=True)
-
-
-class ComparisonServerServicer:
-    """Coleta dos logs. Clientes: peers.
-    """
-
-    def SubmitLog(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-
-def add_ComparisonServerServicer_to_server(servicer, server):
-    rpc_method_handlers = {
-            'SubmitLog': grpc.unary_unary_rpc_method_handler(
-                    servicer.SubmitLog,
-                    request_deserializer=mpcomm__pb2.LogRequest.FromString,
-                    response_serializer=mpcomm__pb2.Reply.SerializeToString,
-            ),
-    }
-    generic_handler = grpc.method_handlers_generic_handler(
-            'mpcomm.ComparisonServer', rpc_method_handlers)
-    server.add_generic_rpc_handlers((generic_handler,))
-    server.add_registered_method_handlers('mpcomm.ComparisonServer', rpc_method_handlers)
-
-
- # This class is part of an EXPERIMENTAL API.
-class ComparisonServer:
-    """Coleta dos logs. Clientes: peers.
-    """
-
     @staticmethod
-    def SubmitLog(request,
+    def SubmitCommand(request,
             target,
             options=(),
             channel_credentials=None,
@@ -451,8 +492,134 @@ class ComparisonServer:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/mpcomm.ComparisonServer/SubmitLog',
-            mpcomm__pb2.LogRequest.SerializeToString,
+            '/mpcomm.Peer/SubmitCommand',
+            mpcomm__pb2.Command.SerializeToString,
+            mpcomm__pb2.CommandReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Query(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mpcomm.Peer/Query',
+            mpcomm__pb2.Empty.SerializeToString,
+            mpcomm__pb2.QueryReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Stop(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mpcomm.Peer/Stop',
+            mpcomm__pb2.Empty.SerializeToString,
+            mpcomm__pb2.Reply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+
+class CoordinatorStub:
+    """Missing associated documentation comment in .proto file."""
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.SubmitReport = channel.unary_unary(
+                '/mpcomm.Coordinator/SubmitReport',
+                request_serializer=mpcomm__pb2.StateReport.SerializeToString,
+                response_deserializer=mpcomm__pb2.Reply.FromString,
+                _registered_method=True)
+
+
+class CoordinatorServicer:
+    """Missing associated documentation comment in .proto file."""
+
+    def SubmitReport(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_CoordinatorServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'SubmitReport': grpc.unary_unary_rpc_method_handler(
+                    servicer.SubmitReport,
+                    request_deserializer=mpcomm__pb2.StateReport.FromString,
+                    response_serializer=mpcomm__pb2.Reply.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'mpcomm.Coordinator', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_registered_method_handlers('mpcomm.Coordinator', rpc_method_handlers)
+
+
+ # This class is part of an EXPERIMENTAL API.
+class Coordinator:
+    """Missing associated documentation comment in .proto file."""
+
+    @staticmethod
+    def SubmitReport(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mpcomm.Coordinator/SubmitReport',
+            mpcomm__pb2.StateReport.SerializeToString,
             mpcomm__pb2.Reply.FromString,
             options,
             channel_credentials,

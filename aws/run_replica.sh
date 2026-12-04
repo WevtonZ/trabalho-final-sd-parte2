@@ -1,7 +1,7 @@
 #!/bin/bash
-# Sobe um peer numa instância EC2.
+# Sobe uma réplica (agência do banco) numa instância EC2.
 #
-# Uso:  ./aws/run_peer.sh <ip-publico-do-servidor>
+# Uso:  ./aws/run_replica.sh <ip-publico-do-servidor>
 #
 # - cria o ambiente virtual .venv e instala requirements.txt, se necessário;
 # - descobre o IP público da instância (metadados da EC2, IMDSv2) e o divulga
@@ -49,7 +49,7 @@ export PEER_ADVERTISED_HOST
 export GROUPMNGR_ADDR="$SERVER_IP"
 export SERVER_ADDR="$SERVER_IP"
 
-echo "Peer divulgado como: $PEER_ADVERTISED_HOST" \
+echo "Réplica divulgada como: $PEER_ADVERTISED_HOST" \
      "(UDP ${PEER_UDP_PORT:-6789}, gRPC ${PEER_RPC_PORT:-5679})"
-echo "Servidor (Group Manager e Comparison Server): $SERVER_IP"
-exec .venv/bin/python -u peerCommunicatorUDP.py
+echo "Servidor (Group Manager e coordenador): $SERVER_IP"
+exec .venv/bin/python -u replica.py
