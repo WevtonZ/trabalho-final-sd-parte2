@@ -8,6 +8,7 @@ de entrega. O estado final de cada réplica depende só dessa ordem.
 """
 
 import json
+import logging
 import random
 import signal
 import threading
@@ -26,7 +27,6 @@ import grpc
 
 import mpcomm_pb2
 import mpcomm_pb2_grpc
-import reliableUDP
 import rpcClient
 from bank import Bank, InvalidCommand, describe, validate
 from constMP import (
@@ -39,13 +39,18 @@ from constMP import (
     PEER_SEND_MIN_MS,
     PEER_UDP_PORT,
     RPC_CALL_TIMEOUT,
+    UDP_DELAY_MS,
+    UDP_JITTER_MS,
     UDP_LOSS_RATE,
     UDP_MAX_RETRIES,
     UDP_RCVBUF,
     UDP_RETRANSMIT_TIMEOUT,
+    configure_logging,
 )
-from reliableUDP import DATA, READY, STOP
+from groupComm import GroupChannel
 from workload import Workload
+
+log = logging.getLogger("replica")
 
 MY_INFO = mpcomm_pb2.PeerInfo(
     host=PEER_ADVERTISED_HOST,
@@ -66,120 +71,22 @@ class RoundNotReady(Exception):
 
 
 def register_with_group_manager():
-    print("Connecting to Group Manager gRPC...")
+    log.info("Connecting to Group Manager gRPC...")
     with rpcClient.group_manager() as group_manager:
-        group_manager.Register(MY_INFO, timeout=RPC_CALL_TIMEOUT)
-    print("Registered replica:", (MY_INFO.host, MY_INFO.udp_port,
-                                  MY_INFO.rpc_port))
+        reply = group_manager.Register(MY_INFO, timeout=RPC_CALL_TIMEOUT)
+    log.info("Registered as branch %d (%s, UDP %d, gRPC %d)", reply.id,
+             MY_INFO.host, MY_INFO.udp_port, MY_INFO.rpc_port)
+    return reply.id
 
 
 def unregister_from_group_manager():
     try:
         with rpcClient.group_manager() as group_manager:
             group_manager.Unregister(MY_INFO, timeout=RPC_CALL_TIMEOUT)
-        print("Unregistered from the Group Manager.")
+        log.info("Unregistered from the Group Manager.")
     except grpc.RpcError as error:
         # Expected when the Group Manager has already been stopped.
-        print("Could not unregister:", rpcClient.describe_error(error))
-
-
-class MessageHandler(threading.Thread):
-    """Recebe os pacotes UDP de uma rodada e entrega as operações ao banco.
-
-    ACKs, retransmissões e duplicatas são resolvidos pelo ReliableChannel;
-    aqui só chegam pacotes novos, que são entregues em ordem FIFO por
-    agência e repassados a ``deliver(src, seq, body)``. A thread continua
-    rodando depois que tudo foi entregue, para seguir respondendo ACKs, até
-    ``stop_receiving``.
-    """
-
-    def __init__(self, sock, channel, peer_id, experiment_id, expected_peers,
-                 stop_receiving, deliver):
-        super().__init__(name=f"message-handler-{peer_id}", daemon=True)
-        self.sock = sock
-        self.channel = channel
-        self.peer_id = peer_id
-        self.experiment_id = experiment_id
-        self.expected_peers = expected_peers
-        self.stop_receiving = stop_receiving
-        self.deliver = deliver
-        self.handshake_complete = threading.Event()
-        self.delivery_complete = threading.Event()
-        self._handshakes = set()
-        self._announced = {}  # remetente -> quantidade de DATA (do STOP)
-        self._delivered = {}  # remetente -> quantidade de DATA entregues
-        self._held = {}       # remetente -> {seq: body} esperando (FIFO)
-        self.held_count = 0   # mensagens que chegaram adiantadas e esperaram
-
-    def run(self):
-        print("Handler is ready. Waiting for the handshakes...")
-        while not self.stop_receiving.is_set():
-            try:
-                raw, addr = self.sock.recvfrom(65535)
-            except (TimeoutError, ConnectionError):
-                # ConnectionError: no Windows, um ICMP "porta inacessível"
-                # de um envio anterior aparece no recvfrom; basta ignorar.
-                continue
-            except OSError:
-                return  # socket fechado pelo fim ou abort da rodada
-
-            packet = reliableUDP.decode(raw)
-            if packet is None or packet["exp"] != self.experiment_id:
-                continue  # datagrama inválido ou de outra rodada
-            packet = self.channel.receive(packet, addr)
-            if packet is not None:
-                self._handle(packet)
-
-    def _handle(self, packet):
-        kind, src, seq = packet["t"], packet["src"], packet["seq"]
-        if kind == READY:
-            self._handshakes.add(src)
-            print("--- Handshake received:", src)
-            if len(self._handshakes) >= self.expected_peers:
-                if not self.handshake_complete.is_set():
-                    print("Received all handshakes. Receiving operations.")
-                self.handshake_complete.set()
-        elif kind == DATA:
-            self._on_data(src, seq, packet.get("body"))
-        elif kind == STOP:
-            self._announced[src] = seq
-        self._check_complete()
-
-    def _on_data(self, src, seq, body):
-        """Ordenação FIFO com fila de espera (hold-back queue).
-
-        A operação só é entregue quando todas as anteriores da mesma agência
-        já foram; quem chega adiantado espera na fila, junto com o conteúdo.
-        Como os números começam em 0, o próximo número esperado de uma
-        agência é a quantidade de operações já entregues dela.
-
-        Agências diferentes são independentes: FIFO não define como
-        intercalar operações de agências diferentes.
-        """
-        held = self._held.setdefault(src, {})
-        held[seq] = body
-        expected = self._delivered.get(src, 0)
-        if seq != expected:
-            self.held_count += 1
-            print(f"Operation {seq} from branch {src} held "
-                  f"(waiting for {expected})")
-        while expected in held:
-            body = held.pop(expected)
-            self._delivered[src] = expected + 1
-            self.deliver(src, expected, body)
-            expected += 1
-
-    def _check_complete(self):
-        """A rodada termina quando todos anunciaram o fim (STOP) e todas as
-        operações anunciadas foram entregues."""
-        if self.delivery_complete.is_set():
-            return
-        if len(self._announced) < self.expected_peers:
-            return
-        if all(self._delivered.get(src, 0) >= count
-               for src, count in self._announced.items()):
-            print("All operations delivered.")
-            self.delivery_complete.set()
+        log.info("Could not unregister: %s", rpcClient.describe_error(error))
 
 
 class _Waiter:
@@ -199,10 +106,10 @@ class Round:
         self.n_ops = n_ops
         self.seed = seed
         self.interactive = interactive
-        self.members = rpcClient.list_peers(RPC_CALL_TIMEOUT)
-        if not 0 <= my_id < len(self.members):
-            raise RuntimeError(f"branch {my_id} is not in the group "
-                               f"{self.members}")
+        members = rpcClient.list_peers(RPC_CALL_TIMEOUT)
+        if my_id not in [member["id"] for member in members]:
+            raise RuntimeError(f"branch {my_id} is not in the group {members}")
+        self.members = members
 
         # Toda rodada começa do mesmo estado, para as rodadas serem
         # comparáveis entre si.
@@ -212,12 +119,8 @@ class Round:
         self._waiting = {}  # seq de uma operação desta réplica -> _Waiter
 
         self.aborted = threading.Event()
-        self.stop_receiving = threading.Event()
         self.finish_requested = threading.Event()
         self.finished = False  # relatório pronto; só responde ACKs
-        self._send_lock = threading.Lock()  # numeração das operações enviadas
-        self._next_seq = 0
-        self._sending_closed = False  # STOP enviado
 
         # Um único socket envia e recebe, para que os ACKs voltem à porta
         # UDP divulgada (o endereço de origem dos datagramas).
@@ -233,29 +136,22 @@ class Round:
             self.sock.close()
             raise
 
-        self.channel = reliableUDP.ReliableChannel(
-            self.sock,
-            my_id,
-            experiment_id,
-            self.members,
+        self.group = GroupChannel(
+            self.sock, my_id, experiment_id, members, self._apply,
             loss_rate=UDP_LOSS_RATE,
             retransmit_timeout=UDP_RETRANSMIT_TIMEOUT,
             max_retries=UDP_MAX_RETRIES,
+            delay_ms=UDP_DELAY_MS,
+            jitter_ms=UDP_JITTER_MS,
         )
-        self.handler = MessageHandler(
-            self.sock,
-            self.channel,
-            my_id,
-            experiment_id,
-            len(self.members),
-            self.stop_receiving,
-            self._apply,
-        )
-        self.channel.start()
-        self.handler.start()
+        self.group.start()
         self.sender_thread = None
         if UDP_LOSS_RATE > 0:
-            print(f"Simulating UDP loss: {UDP_LOSS_RATE:.0%} of the datagrams")
+            log.info("Simulating UDP loss: %.0f%% of the datagrams",
+                     UDP_LOSS_RATE * 100)
+        if UDP_DELAY_MS or UDP_JITTER_MS:
+            log.info("Emulating network delay: %g ms + up to %g ms of jitter",
+                     UDP_DELAY_MS, UDP_JITTER_MS)
 
     # --- ciclo de vida -----------------------------------------------------
 
@@ -286,8 +182,6 @@ class Round:
     def abort(self):
         """Encerra a rodada, preparada ou em andamento, e libera o socket."""
         self.aborted.set()
-        self.stop_receiving.set()
-        self.handler.join(timeout=2)
         if self.sender_thread is not None:
             self.sender_thread.join(timeout=2)
         self._close()
@@ -298,8 +192,7 @@ class Round:
             waiter.event.set()  # result None: a operação não foi aplicada
 
     def _close(self):
-        self.stop_receiving.set()
-        self.channel.close()
+        self.group.close()
         self.sock.close()
 
     def _wait(self, wait_step):
@@ -311,30 +204,25 @@ class Round:
 
     def _run(self):
         try:
-            print(f"Round {self.experiment_id}: I am branch {self.my_id}. "
-                  f"Sending handshake to {len(self.members)} branches")
-            self.channel.multicast(READY, 0)
-            if not self._wait(self.handler.handshake_complete.wait):
+            log.info("Round %d: branch %d, members %s", self.experiment_id,
+                     self.my_id, [m["id"] for m in self.members])
+            self.group.announce()
+            if not self._wait(self.group.handshake_complete.wait):
                 return
             if self.n_ops and not self._generate():
                 return
             if self.interactive:
-                print("Interactive round: accepting commands from bankClient "
-                      "until the coordinator ends the round.")
+                log.info("Interactive round: accepting commands from "
+                         "bankClient until the coordinator ends the round.")
                 if not self._wait(self.finish_requested.wait):
                     return
-            # O STOP leva a quantidade de operações enviadas: quem recebe
-            # sabe quantas esperar, mesmo que o STOP chegue antes de alguma
-            # retransmissão.
-            with self._send_lock:
-                self._sending_closed = True
-                self.channel.multicast(STOP, self._next_seq)
+            self.group.finish()
 
             # Termina quando recebeu tudo de todos e todos confirmaram tudo
             # o que esta réplica enviou.
-            if not self._wait(self.handler.delivery_complete.wait):
+            if not self._wait(self.group.delivery_complete.wait):
                 return
-            if not self._wait(self.channel.wait_until_acked):
+            if not self._wait(self.group.wait_until_acked):
                 return
             self._finish()
 
@@ -346,7 +234,6 @@ class Round:
                 raise
         finally:
             self._close()
-            self.handler.join(timeout=2)
 
     def _generate(self):
         """Envia n_ops operações aleatórias. False se a rodada abortar."""
@@ -355,26 +242,9 @@ class Round:
             pause = random.uniform(PEER_SEND_MIN_MS, PEER_SEND_MAX_MS)
             if self.aborted.wait(pause / 1000):
                 return False
-            self._multicast(workload.next_command())
-        print(f"Sent {self.n_ops} generated operations.")
+            self.group.multicast(workload.next_command())
+        log.info("Sent %d generated operations.", self.n_ops)
         return True
-
-    def _multicast(self, command, waiter=None):
-        """Envia a operação ao grupo e devolve o número de sequência usado.
-
-        O ``waiter`` é registrado antes do envio, sob o mesmo lock, para não
-        haver corrida com a entrega da própria operação.
-        """
-        with self._send_lock:
-            if self._sending_closed:
-                raise RoundNotReady("the round is finishing")
-            seq = self._next_seq
-            self._next_seq += 1
-            if waiter is not None:
-                with self._state_lock:
-                    self._waiting[seq] = waiter
-            self.channel.multicast(DATA, seq, command)
-            return seq
 
     # --- operações ---------------------------------------------------------
 
@@ -382,11 +252,18 @@ class Round:
         """Envia a operação de um cliente ao grupo e espera esta réplica
         aplicá-la. Devolve (seq, bank.Result)."""
         command = validate(command, BANK_ACCOUNTS)
-        if (self.aborted.is_set()
-                or not self.handler.handshake_complete.is_set()):
+        if self.aborted.is_set() or not self.group.handshake_complete.is_set():
             raise RoundNotReady("the round has not started")
         waiter = _Waiter()
-        seq = self._multicast(command, waiter)
+
+        def register(seq):
+            with self._state_lock:
+                self._waiting[seq] = waiter
+
+        try:
+            seq = self.group.multicast(command, before_send=register)
+        except RuntimeError as error:
+            raise RoundNotReady("the round is finishing") from error
         if not waiter.event.wait(timeout):
             raise TimeoutError(f"operation ({self.my_id}, {seq}) was sent "
                                "but not delivered yet")
@@ -395,15 +272,14 @@ class Round:
         return seq, waiter.result
 
     def _apply(self, src, seq, body):
-        """Chamado pelo MessageHandler, na ordem de entrega, uma vez por
-        operação."""
+        """Chamado pelo grupo, na ordem de entrega, uma vez por operação."""
         command = body if body is not None else {}
         with self._state_lock:
             result = self.bank.apply(command)
             self.applied.append((src, seq, result.accepted, describe(command)))
             waiter = self._waiting.pop(seq, None) if src == self.my_id else None
-        print(f"({src},{seq}) {describe(command):<38} "
-              f"{'ok      ' if result.accepted else 'REJECTED'} {result.detail}")
+        log.info("(%d,%d) %-38s %s %s", src, seq, describe(command),
+                 "ok      " if result.accepted else "REJECTED", result.detail)
         if waiter is not None:
             waiter.result = result
             waiter.event.set()
@@ -430,9 +306,8 @@ class Round:
             applied = list(self.applied)
             balances = self.bank.snapshot()
             digest = self.bank.digest()
-        stats = self.channel.stats()
-        with self._send_lock:
-            originated = self._next_seq
+        stats = self.group.stats()
+        originated = self.group.sent_count
 
         with open(f"replica{self.my_id}_round{self.experiment_id}.json", "w",
                   encoding="utf-8") as output:
@@ -447,15 +322,16 @@ class Round:
                 ],
             }, output, indent=1)
 
-        rejected = sum(1 for *_, accepted, _ in applied if not accepted)
-        print(f"Final state: digest {digest}, {len(applied)} operations "
-              f"applied ({rejected} rejected)")
-        print("UDP stats:", ", ".join(f"{k}={v}" for k, v in asdict(stats).items()))
-        print(f"FIFO: {self.handler.held_count} operations arrived early and "
-              "waited in the hold-back queue")
+        log.info("Final state: digest %s, %d operations applied (%d rejected)",
+                 digest, len(applied),
+                 sum(1 for *_, accepted, _ in applied if not accepted))
+        log.info("UDP stats: %s",
+                 ", ".join(f"{k}={v}" for k, v in asdict(stats).items()))
+        log.info("FIFO: %d messages arrived early and waited in the hold-back "
+                 "queue", self.group.held_count)
         if stats.gave_up:
-            print(f"WARNING: gave up on {stats.gave_up} packets after "
-                  f"{UDP_MAX_RETRIES} retransmissions")
+            log.warning("Gave up on %d packets after %d retransmissions",
+                        stats.gave_up, UDP_MAX_RETRIES)
 
         report = mpcomm_pb2.StateReport(
             peer_id=self.my_id,
@@ -469,22 +345,22 @@ class Round:
             balances=balances,
             digest=digest,
             stats=mpcomm_pb2.PeerStats(**asdict(stats)),
-            held=self.handler.held_count,
+            held=self.group.held_count,
         )
         try:
             with rpcClient.coordinator() as coordinator:
                 coordinator.SubmitReport(report, timeout=RPC_CALL_TIMEOUT)
-            print("State report sent to the coordinator.")
+            log.info("State report sent to the coordinator.")
         except grpc.RpcError as error:
-            print("Could not submit the report:",
-                  rpcClient.describe_error(error))
+            log.warning("Could not submit the report: %s",
+                        rpcClient.describe_error(error))
 
 
 class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
     def __init__(self, stop_event):
         self._lock = threading.Lock()
         self._stop_event = stop_event
-        self.my_id = None  # posição na lista do Group Manager (Prepare)
+        self.my_id = None  # definido depois do Register
         self.experiment = None
 
     def PrepareExperiment(self, request, context):
@@ -492,6 +368,9 @@ class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT,
                           "a round needs n_ops > 0 or interactive mode")
         with self._lock:
+            if self.my_id is None:
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION,
+                              "Replica is not registered yet")
             current = self.experiment
             if (current is not None and current.is_running()
                     and current.experiment_id == request.experiment_id):
@@ -502,9 +381,9 @@ class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
             # previous round is over. It may have finished, never started, or
             # be stuck because its abort was lost; in any case discard it.
             if current is not None and current.is_running():
-                print(f"Discarding unfinished round {current.experiment_id}.")
+                log.info("Discarding unfinished round %d.",
+                         current.experiment_id)
             self._discard_experiment()
-            self.my_id = request.peer_id
             try:
                 self.experiment = Round(
                     self.my_id,
@@ -515,7 +394,7 @@ class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
                 )
             except (OSError, RuntimeError, grpc.RpcError) as error:
                 message = f"Could not prepare: {rpcClient.describe_error(error)}"
-                print(message)
+                log.warning(message)
                 context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
 
             return mpcomm_pb2.Reply(
@@ -544,7 +423,7 @@ class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
             had_experiment = self.experiment is not None
             self._discard_experiment()
         if had_experiment:
-            print("Round aborted by the coordinator.")
+            log.info("Round aborted by the coordinator.")
             return mpcomm_pb2.Reply(message="round aborted")
         return mpcomm_pb2.Reply(message="no round to abort")
 
@@ -578,7 +457,7 @@ class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
         return current.query()
 
     def Stop(self, request, context):
-        print("Terminating.")
+        log.info("Terminating.")
         with self._lock:
             self._discard_experiment()
         self._stop_event.set()
@@ -596,6 +475,7 @@ class PeerServicer(mpcomm_pb2_grpc.PeerServicer):
 
 
 def main():
+    configure_logging()
     stop_event = threading.Event()
     # Ctrl+C or `kill` end the replica cleanly, so it unregisters first.
     for signal_number in (signal.SIGINT, signal.SIGTERM):
@@ -607,19 +487,19 @@ def main():
     # Start serving before registering, so the coordinator can always reach
     # a replica that appears in the membership list.
     server.start()
-    print(f"Replica gRPC listening on {PEER_BIND_ADDR}:{PEER_RPC_PORT}")
+    log.info("Replica gRPC listening on %s:%s", PEER_BIND_ADDR, PEER_RPC_PORT)
 
     registered = False
     try:
-        register_with_group_manager()
+        servicer.my_id = register_with_group_manager()
         registered = True
-        print("Waiting for the coordinator to start a round...")
+        log.info("Waiting for the coordinator to start a round...")
         while not stop_event.wait(0.5):
             pass
-        print("Shutting down.")
+        log.info("Shutting down.")
     except grpc.RpcError as error:
-        print("Could not register with the Group Manager:",
-              rpcClient.describe_error(error))
+        log.error("Could not register with the Group Manager: %s",
+                  rpcClient.describe_error(error))
     finally:
         servicer.shutdown()
         if registered:

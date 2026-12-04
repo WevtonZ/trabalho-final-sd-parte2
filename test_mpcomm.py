@@ -1,33 +1,40 @@
 """Testes automáticos.  Rodar com:  python3 -m unittest -v
 
 - transporte (Parte 1b): canal confiável, perda, duplicatas;
-- ordenação FIFO na fila de espera do MessageHandler;
+- grupo: ordenação FIFO, fim da rodada, atraso emulado;
 - aplicação (Parte 2): banco, gerador de carga e métricas do coordenador.
 
 Usam sockets UDP reais na interface de loopback, sem gRPC nem outros
 processos, e terminam em poucos segundos.
 """
 
-import contextlib
-import io
+import itertools
 import pickle
+import random
 import threading
+import time
 import unittest
 from socket import AF_INET, SOCK_DGRAM, socket
 
 import reliableUDP
 import rpcClient
 from bank import Bank, InvalidCommand, validate
-from coordinator import divergent_accounts, fifo_violations
-from reliableUDP import DATA, STOP, ReliableChannel
-from replica import MessageHandler
+from coordinator import (
+    count_inversions,
+    divergent_accounts,
+    fifo_violations,
+    order_difference,
+)
+from groupComm import FifoDelivery, GroupChannel
+from reliableUDP import DATA, READY, STOP, ReliableChannel
 from workload import Workload
 
 
 class Endpoint:
     """Um socket UDP com um ReliableChannel e uma thread que recebe."""
 
-    def __init__(self, my_id, peers, loss_rate=0.0, max_retries=30, seed=0):
+    def __init__(self, my_id, peers, loss_rate=0.0, max_retries=30, seed=0,
+                 delay_ms=0.0, jitter_ms=0.0):
         self.sock = socket(AF_INET, SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.settimeout(0.05)
@@ -36,7 +43,10 @@ class Endpoint:
         self.max_retries = max_retries
         self.my_id = my_id
         self.seed = seed
+        self.delay_ms = delay_ms
+        self.jitter_ms = jitter_ms
         self.delivered = []
+        self.arrival_times = []
         self._stop = threading.Event()
 
     @property
@@ -49,6 +59,7 @@ class Endpoint:
             self.sock, self.my_id, 1, self.peers,
             loss_rate=self.loss_rate, retransmit_timeout=0.02,
             max_retries=self.max_retries,
+            delay_ms=self.delay_ms, jitter_ms=self.jitter_ms,
         )
         self.channel._random.seed(self.seed)  # perdas reproduzíveis
         self.channel.start()
@@ -68,6 +79,7 @@ class Endpoint:
                 packet = self.channel.receive(packet, addr)
                 if packet is not None:
                     self.delivered.append((packet["src"], packet["seq"]))
+                    self.arrival_times.append(time.monotonic())
 
     def close(self):
         self._stop.set()
@@ -161,76 +173,159 @@ class FifoMetricTest(unittest.TestCase):
         self.assertEqual(fifo_violations([(0, 2), (0, 0), (0, 1)]), 2)
 
 
-def new_handler(expected_peers=1):
-    """MessageHandler sem socket, para alimentar _handle diretamente."""
+class DelayTest(unittest.TestCase):
+    """Atraso emulado (UDP_DELAY_MS / UDP_JITTER_MS)."""
+
+    def test_datagrams_are_delayed_and_reordered(self):
+        receiver = Endpoint(1, [])
+        sender = Endpoint(0, [receiver.address], delay_ms=50, jitter_ms=50)
+        receiver.start()
+        sender.start()
+        sent_at = time.monotonic()
+        for seq in range(50):
+            sender.channel.multicast(DATA, seq)
+        self.assertTrue(sender.channel.wait_until_acked(timeout=10))
+        sender.close()
+        receiver.close()
+        self.assertEqual(sorted(receiver.delivered), [(0, n) for n in range(50)])
+        self.assertGreaterEqual(min(receiver.arrival_times) - sent_at, 0.045)
+        # Cada datagrama tem seu próprio atraso: a ordem de chegada muda.
+        self.assertGreater(fifo_violations(receiver.delivered), 0)
+        # O prazo do ACK acompanha o RTT emulado: nada é reenviado à toa.
+        self.assertEqual(sender.channel.stats().retransmissions, 0)
+
+
+def fifo_feed(policy, arrivals):
+    """Passa chegadas (remetente, número) pela política; devolve as entregas."""
     delivered = []
-    handler = MessageHandler(
-        None, None, peer_id=0, experiment_id=1, expected_peers=expected_peers,
-        stop_receiving=threading.Event(),
-        deliver=lambda src, seq, body: delivered.append((src, seq, body)))
-    return handler, delivered
+    for src, seq in arrivals:
+        delivered += [(s, n) for s, n, _ in policy.on_receive(src, seq, None)]
+    return delivered
 
 
-def feed(handler, packets):
-    """Entrega pacotes (tipo, remetente, número[, body]) ao handler, sem
-    imprimir."""
-    with contextlib.redirect_stdout(io.StringIO()):
-        for kind, src, seq, *body in packets:
-            packet = {"t": kind, "src": src, "seq": seq}
-            if body:
-                packet["body"] = body[0]
-            handler._handle(packet)
+def new_group(n_members=1, deliver=None):
+    """GroupChannel sem socket, para alimentar _handle diretamente."""
+    members = [{"id": i, "host": "127.0.0.1", "udp_port": 1}
+               for i in range(n_members)]
+    delivered = []
+    group = GroupChannel(None, 0, 1, members,
+                         deliver or (lambda s, n, b: delivered.append((s, n))))
+    return group, delivered
 
 
-def ops(delivered):
-    return [(src, seq) for src, seq, _ in delivered]
+def feed(group, packets):
+    for kind, src, seq in packets:
+        group._handle({"t": kind, "src": src, "seq": seq})
 
 
 class FifoDeliveryTest(unittest.TestCase):
-    """Ordenação FIFO: a fila de espera do MessageHandler."""
+    """Ordenação FIFO: a fila de espera (FifoDelivery)."""
 
     def test_out_of_order_arrivals_are_delivered_in_fifo_order(self):
-        handler, delivered = new_handler()
-        feed(handler, [(DATA, 0, seq) for seq in [2, 0, 3, 1, 4]]
-             + [(STOP, 0, 5)])
-        self.assertEqual(ops(delivered), [(0, n) for n in range(5)])
-        self.assertEqual(handler.held_count, 2)  # o 2 e o 3 esperaram
-        self.assertTrue(handler.delivery_complete.is_set())
+        policy = FifoDelivery()
+        delivered = fifo_feed(policy, [(0, seq) for seq in [2, 0, 3, 1, 4]])
+        self.assertEqual(delivered, [(0, n) for n in range(5)])
+        self.assertEqual(policy.held_count, 2)  # o 2 e o 3 esperaram
 
     def test_senders_are_independent(self):
-        # O 0 da agência 0 está atrasado, mas isso não segura a agência 1:
-        # FIFO só ordena operações de uma mesma agência.
-        handler, delivered = new_handler(expected_peers=2)
-        feed(handler, [(DATA, 0, 1), (DATA, 1, 0), (DATA, 1, 1), (DATA, 0, 0)])
-        self.assertEqual(ops(delivered), [(1, 0), (1, 1), (0, 0), (0, 1)])
+        # O 0 do remetente 0 está atrasado, mas isso não segura o remetente 1:
+        # FIFO só ordena mensagens de um mesmo remetente.
+        delivered = fifo_feed(FifoDelivery(),
+                              [(0, 1), (1, 0), (1, 1), (0, 0)])
+        self.assertEqual(delivered, [(1, 0), (1, 1), (0, 0), (0, 1)])
 
     def test_body_is_delivered_with_the_message(self):
-        handler, delivered = new_handler()
-        feed(handler, [(DATA, 0, 1, {"x": 1})])
-        self.assertEqual(delivered, [])
-        feed(handler, [(DATA, 0, 0, {"x": 0})])
-        self.assertEqual(delivered, [(0, 0, {"x": 0}), (0, 1, {"x": 1})])
+        policy = FifoDelivery()
+        self.assertEqual(policy.on_receive(0, 1, {"x": 1}), [])
+        self.assertEqual(policy.on_receive(0, 0, {"x": 0}),
+                         [(0, 0, {"x": 0}), (0, 1, {"x": 1})])
 
     def test_round_ends_only_after_the_gap_is_filled(self):
-        handler, delivered = new_handler()
-        feed(handler, [(DATA, 0, 1), (DATA, 0, 2), (STOP, 0, 3)])
+        group, delivered = new_group()
+        feed(group, [(READY, 0, 0), (DATA, 0, 1), (DATA, 0, 2), (STOP, 0, 3)])
+        self.assertTrue(group.handshake_complete.is_set())
         self.assertEqual(delivered, [])  # tudo esperando pelo 0
-        self.assertFalse(handler.delivery_complete.is_set())
-        feed(handler, [(DATA, 0, 0)])  # chega a retransmissão
-        self.assertEqual(ops(delivered), [(0, 0), (0, 1), (0, 2)])
-        self.assertTrue(handler.delivery_complete.is_set())
+        self.assertFalse(group.delivery_complete.is_set())
+        feed(group, [(DATA, 0, 0)])  # chega a retransmissão
+        self.assertEqual(delivered, [(0, 0), (0, 1), (0, 2)])
+        self.assertTrue(group.delivery_complete.is_set())
+
+    def test_round_waits_for_every_member_stop(self):
+        group, _ = new_group(n_members=2)
+        feed(group, [(DATA, 0, 0), (STOP, 0, 1)])
+        self.assertFalse(group.delivery_complete.is_set())
+        feed(group, [(STOP, 1, 0)])  # o membro 1 não enviou nada
+        self.assertTrue(group.delivery_complete.is_set())
 
     def test_fifo_over_real_lossy_transfer(self):
         # Ordem de chegada real produzida pelo canal com 30% de perda.
         _, receiver = run_transfer(200, loss_rate=0.3)
         arrivals = receiver.delivered
         self.assertGreater(fifo_violations(arrivals), 0)  # chegou fora de ordem
-        handler, delivered = new_handler()
-        feed(handler, [(DATA, src, seq) for src, seq in arrivals]
-             + [(STOP, 0, 200)])
-        self.assertEqual(ops(delivered), [(0, n) for n in range(200)])
-        self.assertEqual(fifo_violations(ops(delivered)), 0)
-        self.assertTrue(handler.delivery_complete.is_set())
+        delivered = fifo_feed(FifoDelivery(), arrivals)
+        self.assertEqual(delivered, [(0, n) for n in range(200)])
+        self.assertEqual(fifo_violations(delivered), 0)
+
+
+class GroupChannelTest(unittest.TestCase):
+    """Três membros no loopback, com atraso, perda e corpo das mensagens."""
+
+    def test_every_member_delivers_every_message_once_in_fifo_order(self):
+        n_members, n_messages = 3, 20
+        sockets = []
+        for _ in range(n_members):
+            sock = socket(AF_INET, SOCK_DGRAM)
+            sock.bind(("127.0.0.1", 0))
+            sock.settimeout(0.05)
+            sockets.append(sock)
+        members = [{"id": i, "host": "127.0.0.1",
+                    "udp_port": sock.getsockname()[1]}
+                   for i, sock in enumerate(sockets)]
+        delivered = {i: [] for i in range(n_members)}
+        groups = [
+            GroupChannel(sock, i, 1, members,
+                         lambda s, n, body, i=i: delivered[i].append((s, n, body)),
+                         loss_rate=0.1, retransmit_timeout=0.02,
+                         delay_ms=5, jitter_ms=20)
+            for i, sock in enumerate(sockets)
+        ]
+        try:
+            for group in groups:
+                group.channel._random.seed(group.my_id)
+                group.start()
+            for group in groups:
+                group.announce()
+            for group in groups:
+                self.assertTrue(group.handshake_complete.wait(10))
+            for n in range(n_messages):
+                for group in groups:
+                    seq = group.multicast({"from": group.my_id, "n": n})
+                    self.assertEqual(seq, n)
+            for group in groups:
+                group.finish()
+            for group in groups:
+                self.assertTrue(group.delivery_complete.wait(15))
+                self.assertTrue(group.wait_until_acked(15))
+        finally:
+            for group, sock in zip(groups, sockets):
+                group.close()
+                sock.close()
+
+        expected = {(s, n) for s in range(n_members) for n in range(n_messages)}
+        for member, entries in delivered.items():
+            with self.subTest(member=member):
+                ops = [(s, n) for s, n, _ in entries]
+                self.assertEqual(len(ops), len(expected))
+                self.assertEqual(set(ops), expected)
+                self.assertEqual(fifo_violations(ops), 0)
+                self.assertTrue(all(body == {"from": s, "n": n}
+                                    for s, n, body in entries))
+
+    def test_multicast_after_finish_fails(self):
+        group, _ = new_group(n_members=0)  # sem destinatários: nada é enviado
+        group.finish()
+        with self.assertRaises(RuntimeError):
+            group.multicast({"op": "DEPOSIT"})
 
 
 def deposit(account, amount):
@@ -334,7 +429,23 @@ class WorkloadTest(unittest.TestCase):
             validate(command, 1)  # com uma conta não há transferência
 
 
-class StateMetricsTest(unittest.TestCase):
+class OrderMetricsTest(unittest.TestCase):
+    def test_count_inversions_matches_brute_force(self):
+        rng = random.Random(3)
+        for size in (0, 1, 2, 7, 50):
+            values = list(range(size))
+            rng.shuffle(values)
+            brute = sum(1 for i, j in itertools.combinations(range(size), 2)
+                        if values[i] > values[j])
+            self.assertEqual(count_inversions(values), brute)
+
+    def test_order_difference(self):
+        a = [(0, 0), (1, 0), (0, 1), (2, 0)]
+        self.assertEqual(order_difference(a, list(a)), (None, 0, 6))
+        b = [(0, 0), (0, 1), (1, 0), (2, 0)]
+        self.assertEqual(order_difference(a, b), (1, 1, 6))
+        self.assertEqual(order_difference(a, a[:3]), (3, 0, 3))
+
     def test_divergent_accounts(self):
         self.assertEqual(divergent_accounts({0: [1, 2, 3], 1: [1, 5, 3],
                                              2: [1, 2, 4]}), [1, 2])

@@ -54,8 +54,28 @@ UDP_MAX_RETRIES = _env_int("UDP_MAX_RETRIES", 30)
 # Tamanho do buffer de recepção do socket UDP, em bytes; 0 usa o padrão do SO.
 UDP_RCVBUF = _env_int("UDP_RCVBUF", 0)
 
+# Atraso emulado no envio de cada datagrama, em milissegundos: UDP_DELAY_MS
+# fixos mais até UDP_JITTER_MS aleatórios. Reproduz localmente a latência
+# variável entre regiões (na AWS, entre us-east-1 e us-west-2, ~70 ms). Com
+# atraso, o prazo do ACK cresce automaticamente. 0 e 0 desativam.
+UDP_DELAY_MS = _env_float("UDP_DELAY_MS", 0)
+UDP_JITTER_MS = _env_float("UDP_JITTER_MS", 0)
+
 # --- Banco replicado (Parte 2) ---------------------------------------------
 # Toda rodada começa com BANK_ACCOUNTS contas de BANK_INITIAL_CENTS centavos.
 # Os valores precisam ser iguais em todas as réplicas e no bankClient.
 BANK_ACCOUNTS = _env_int("BANK_ACCOUNTS", 10)
 BANK_INITIAL_CENTS = _env_int("BANK_INITIAL_CENTS", 100_000)  # R$ 1000,00
+
+# Nível de log: INFO mostra cada operação aplicada; DEBUG também mostra
+# handshakes e mensagens retidas na fila FIFO; WARNING só avisos.
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+
+def configure_logging():
+    import logging
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL, logging.INFO),
+        format="%(asctime)s.%(msecs)03d %(message)s",
+        datefmt="%H:%M:%S",
+    )

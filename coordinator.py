@@ -5,8 +5,9 @@ fim e confere a consistência entre elas:
 
 - entrega: cada réplica aplicou cada operação exatamente uma vez, em ordem
   FIFO por agência (o que a Parte 1 garante);
-- estado: as réplicas terminaram com os mesmos saldos (mesmo digest)? Se
-  não, quais contas divergem.
+- estado: as réplicas terminaram com os mesmos saldos (mesmo digest)?
+- ordem: em que posição as sequências aplicadas começam a diferir, e quantos
+  pares de operações foram aplicados em ordem invertida.
 """
 
 import os
@@ -27,6 +28,7 @@ from constMP import (
     RPC_LOG_WAIT_TIMEOUT,
     SERVER_BIND_ADDR,
     SERVER_RPC_PORT,
+    configure_logging,
 )
 
 
@@ -95,28 +97,29 @@ def call_peer(peer, method_name, request):
     return reply
 
 
-def call_all(peers, method_name, *, strict=True):
-    """Chama o método (sem argumentos) em cada réplica, uma de cada vez.
+def call_all(peers, method_name, request, *, strict=True):
+    """Chama o mesmo método em todas as réplicas, em paralelo.
 
-    Com ``strict`` a primeira falha é levantada; sem ele, as falhas são só
-    informadas.
+    Em sequência, a última réplica receberia a chamada vários RTTs depois da
+    primeira; em paralelo, todas recebem quase ao mesmo tempo. Com ``strict``
+    a primeira falha é levantada (depois de todas as chamadas terminarem);
+    sem ele, as falhas são só informadas.
     """
-    for peer in peers:
+    with ThreadPoolExecutor(max_workers=max(len(peers), 1)) as pool:
+        futures = [pool.submit(call_peer, peer, method_name, request)
+                   for peer in peers]
+    errors = []
+    for future in futures:
         try:
-            print(call_peer(peer, method_name, mpcomm_pb2.Empty()).message)
+            print(future.result().message)
         except PeerCallError as error:
-            if strict:
-                raise
-            print(f"Could not call {method_name}:", error)
-
-
-def prepare_peers(peers, experiment_id, n_ops, seed, interactive):
-    """O id de cada réplica é a posição dela na lista do Group Manager."""
-    for peer in peers:
-        request = mpcomm_pb2.PrepareRequest(
-            peer_id=peer["id"], experiment_id=experiment_id, n_ops=n_ops,
-            seed=seed, interactive=interactive)
-        print(call_peer(peer, "PrepareExperiment", request).message)
+            errors.append(error)
+    if errors and strict:
+        for error in errors[1:]:
+            print("Also failed:", error)
+        raise errors[0]
+    for error in errors:
+        print(f"Could not call {method_name}:", error)
 
 
 def stop_group_manager():
@@ -140,6 +143,49 @@ def fifo_violations(log_entries):
         else:
             highest[sender] = number
     return violations
+
+
+def count_inversions(values):
+    """Pares (i < j) com values[i] > values[j], por merge sort: O(n log n)."""
+    values = list(values)
+    inversions = 0
+    width = 1
+    while width < len(values):
+        merged = []
+        for start in range(0, len(values), 2 * width):
+            left = values[start:start + width]
+            right = values[start + width:start + 2 * width]
+            i = j = 0
+            while i < len(left) and j < len(right):
+                if left[i] <= right[j]:
+                    merged.append(left[i])
+                    i += 1
+                else:
+                    merged.append(right[j])
+                    inversions += len(left) - i
+                    j += 1
+            merged.extend(left[i:])
+            merged.extend(right[j:])
+        values = merged
+        width *= 2
+    return inversions
+
+
+def order_difference(reference, other):
+    """Compara duas ordens de aplicação.
+
+    Devolve (primeira posição diferente ou None, pares invertidos, pares
+    comparados). Um par de operações está invertido se as duas réplicas o
+    aplicaram em ordens opostas; só operações presentes nas duas contam.
+    """
+    first = next((index for index, (a, b) in enumerate(zip(reference, other))
+                  if a != b), None)
+    if first is None and len(reference) != len(other):
+        first = min(len(reference), len(other))
+    rank = {op: index for index, op in enumerate(reference)}
+    common = [rank[op] for op in other if op in rank]
+    pairs = len(common) * (len(common) - 1) // 2
+    return first, count_inversions(common), pairs
 
 
 def divergent_accounts(balances_by_branch):
@@ -204,6 +250,37 @@ def compare_states(reports):
     return False
 
 
+def compare_orders(reports):
+    """Ordem de aplicação de cada réplica comparada com a de menor id."""
+    peer_ids = sorted(reports)
+    reference_id = peer_ids[0]
+    reference = [(op.sender, op.number) for op in reports[reference_id].applied]
+    reference_ops = {(op.sender, op.number): op
+                     for op in reports[reference_id].applied}
+    print(f"Application order compared with branch {reference_id}:")
+    for peer_id in peer_ids[1:]:
+        applied = reports[peer_id].applied
+        order = [(op.sender, op.number) for op in applied]
+        first, inverted, pairs = order_difference(reference, order)
+        outcome = sum(1 for op in applied
+                      if (op.sender, op.number) in reference_ops
+                      and reference_ops[(op.sender, op.number)].accepted
+                      != op.accepted)
+        if first is None:
+            print(f"  branch {peer_id}: same order")
+            continue
+        share = 100 * inverted / pairs if pairs else 0
+        print(f"  branch {peer_id}: first difference at position {first}; "
+              f"{inverted} of {pairs} pairs inverted ({share:.1f}%); "
+              f"{outcome} operations accepted in one replica and rejected in "
+              "the other")
+        if first < len(reference) and first < len(order):
+            print(f"    position {first}: branch {reference_id} applied "
+                  f"{reference[first]} {reference_ops[reference[first]].description}; "
+                  f"branch {peer_id} applied {order[first]} "
+                  f"{applied[first].description}")
+
+
 def print_udp_stats(reports):
     fields = [field.name for field in mpcomm_pb2.PeerStats.DESCRIPTOR.fields]
     totals = {field: sum(getattr(report.stats, field)
@@ -217,6 +294,8 @@ def print_udp_stats(reports):
 def analyze(reports):
     check_delivery(reports)
     consistent = compare_states(reports)
+    if not consistent:
+        compare_orders(reports)
     print_udp_stats(reports)
     return consistent
 
@@ -265,18 +344,20 @@ def run_round(collector, peers, mode, n_ops, experiment_id, seed):
                    else f"automatic, {n_ops} operations per branch, seed {seed}")
     print(f"Round {experiment_id} ({description}), branches {peer_ids}")
     try:
-        prepare_peers(peers, experiment_id, n_ops, seed, interactive)
+        call_all(peers, "PrepareExperiment", mpcomm_pb2.PrepareRequest(
+            experiment_id=experiment_id, n_ops=n_ops, seed=seed,
+            interactive=interactive))
         started = time.monotonic()
-        call_all(peers, "StartExperiment")
+        call_all(peers, "StartExperiment", mpcomm_pb2.Empty())
         if interactive:
             wait_interactive_round()
-            call_all(peers, "FinishExperiment")
+            call_all(peers, "FinishExperiment", mpcomm_pb2.Empty())
         print(f"Round {experiment_id}: waiting for the state reports...")
         reports = collector.wait_for_reports(peer_ids, RPC_LOG_WAIT_TIMEOUT)
     except (PeerCallError, TimeoutError) as error:
         print(f"Round {experiment_id} failed: {error}")
         print("Aborting the round on all replicas.")
-        call_all(peers, "AbortExperiment", strict=False)
+        call_all(peers, "AbortExperiment", mpcomm_pb2.Empty(), strict=False)
         return
     print(f"Round {experiment_id} finished in "
           f"{time.monotonic() - started:.1f} s")
@@ -299,7 +380,7 @@ def coordinate(collector):
 
         if mode == "stop":
             print("Stopping.")
-            call_all(peers, "Stop", strict=False)
+            call_all(peers, "Stop", mpcomm_pb2.Empty(), strict=False)
             stop_group_manager()
             return
 
@@ -313,6 +394,7 @@ def coordinate(collector):
 
 
 def main():
+    configure_logging()
     collector = ReportCollector()
     server = grpc.server(ThreadPoolExecutor(max_workers=16))
     mpcomm_pb2_grpc.add_CoordinatorServicer_to_server(collector, server)

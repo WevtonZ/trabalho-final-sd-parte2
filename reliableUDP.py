@@ -29,9 +29,16 @@ entregue exatamente uma vez.
 
 Este módulo não ordena as mensagens: um DATA retransmitido chega depois de
 DATAs posteriores do mesmo remetente. A ordenação FIFO fica na camada acima,
-na fila de espera do ``MessageHandler`` (replica.py).
+na política de entrega (``FifoDelivery``, em groupComm.py).
+
+Para testes locais, o envio pode ser atrasado (``delay_ms`` + até
+``jitter_ms`` aleatórios por datagrama), o que emula a latência variável entre
+regiões distantes. Cada datagrama tem atraso próprio, então eles também
+chegam fora da ordem de envio.
 """
 
+import heapq
+import itertools
 import json
 import random
 import threading
@@ -84,6 +91,55 @@ class ChannelStats:
     gave_up: int = 0
 
 
+class _DelayLine:
+    """Envia datagramas depois de um atraso, por uma única thread.
+
+    Usa um heap ordenado pelo instante de envio; com jitter, um datagrama
+    pode sair antes de outro enviado antes dele.
+    """
+
+    def __init__(self, sock, name):
+        self.sock = sock
+        self._heap = []
+        self._counter = itertools.count()  # desempate estável no heap
+        self._condition = threading.Condition()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name=name,
+                                        daemon=True)
+        self._thread.start()
+
+    def send_later(self, delay, raw, addr):
+        with self._condition:
+            heapq.heappush(self._heap, (time.monotonic() + delay,
+                                        next(self._counter), raw, addr))
+            self._condition.notify()
+
+    def close(self):
+        with self._condition:
+            self._closed = True
+            self._condition.notify()
+        self._thread.join(timeout=1)
+
+    def _run(self):
+        while True:
+            with self._condition:
+                while not self._closed:
+                    if self._heap:
+                        wait = self._heap[0][0] - time.monotonic()
+                        if wait <= 0:
+                            break
+                        self._condition.wait(wait)
+                    else:
+                        self._condition.wait()
+                if self._closed:
+                    return
+                _, _, raw, addr = heapq.heappop(self._heap)
+            try:
+                self.sock.sendto(raw, addr)
+            except OSError:
+                pass  # socket fechado, ou rede indisponível
+
+
 class _Pending:
     """Pacote enviado que ainda espera ACK."""
 
@@ -105,14 +161,20 @@ class ReliableChannel:
     """
 
     def __init__(self, sock, my_id, experiment_id, peers, *, loss_rate,
-                 retransmit_timeout, max_retries):
+                 retransmit_timeout, max_retries, delay_ms=0.0, jitter_ms=0.0):
         self.sock = sock
         self.my_id = my_id
         self.experiment_id = experiment_id
         self.addresses = [(p["host"], p["udp_port"]) for p in peers]
         self.loss_rate = loss_rate
-        self.retransmit_timeout = retransmit_timeout
         self.max_retries = max_retries
+        self.delay = max(delay_ms, 0.0) / 1000
+        self.jitter = max(jitter_ms, 0.0) / 1000
+        # Com atraso emulado, o RTT cresce até 2 * (delay + jitter). O prazo
+        # inicial do ACK cresce junto, para não retransmitir à toa.
+        self.retransmit_timeout = retransmit_timeout + 2 * (self.delay
+                                                            + self.jitter)
+        self._delay_line = None
 
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)  # sinaliza _pending vazio
@@ -130,6 +192,9 @@ class ReliableChannel:
     # --- ciclo de vida -----------------------------------------------------
 
     def start(self):
+        if self.delay or self.jitter:
+            self._delay_line = _DelayLine(self.sock,
+                                          f"delay-line-{self.my_id}")
         self._thread.start()
 
     def close(self):
@@ -138,6 +203,8 @@ class ReliableChannel:
             self._idle.notify_all()
         if self._thread.is_alive():
             self._thread.join(timeout=1)
+        if self._delay_line is not None:
+            self._delay_line.close()
 
     def stats(self):
         with self._lock:
@@ -167,6 +234,10 @@ class ReliableChannel:
         if self.loss_rate > 0 and self._random.random() < self.loss_rate:
             with self._lock:
                 self._stats.simulated_drops += 1
+            return
+        if self._delay_line is not None:
+            delay = self.delay + self._random.uniform(0, self.jitter)
+            self._delay_line.send_later(delay, raw, addr)
             return
         try:
             self.sock.sendto(raw, addr)

@@ -17,15 +17,20 @@ message PeerInfo {
   string host = 1;
   int32 udp_port = 2;
   int32 rpc_port = 3;
+  int32 id = 4;  // atribuído pelo Group Manager; ignorado no Register
 }
 
 message PeerList {
-  repeated PeerInfo peers = 1;  // na ordem de registro
+  repeated PeerInfo peers = 1;  // ordenados por id
+}
+
+message RegisterReply {
+  int32 id = 1;  // id estável: o mesmo endereço recebe sempre o mesmo id
 }
 
 // Cadastro das réplicas. Clientes: réplicas, coordenador e bankClient.
 service GroupManager {
-  rpc Register(PeerInfo) returns (Reply);
+  rpc Register(PeerInfo) returns (RegisterReply);
   rpc ListPeers(Empty) returns (PeerList);
   rpc Unregister(PeerInfo) returns (Reply);
   rpc Stop(Empty) returns (Reply);
@@ -34,11 +39,10 @@ service GroupManager {
 // --- Réplica (agência) -------------------------------------------------------
 
 message PrepareRequest {
-  int32 peer_id = 1;        // posição da réplica na lista do Group Manager
-  int32 experiment_id = 2;  // número da rodada
-  int32 n_ops = 3;          // operações geradas por agência (0 = nenhuma)
-  int64 seed = 4;           // semente do gerador de carga
-  bool interactive = 5;     // aceita comandos até FinishExperiment
+  int32 experiment_id = 1;  // número da rodada
+  int32 n_ops = 2;          // operações geradas por agência (0 = nenhuma)
+  int64 seed = 3;           // semente do gerador de carga
+  bool interactive = 4;     // aceita comandos até FinishExperiment
 }
 
 // Operação bancária. Valores em centavos; juros em pontos-base (1% = 100).

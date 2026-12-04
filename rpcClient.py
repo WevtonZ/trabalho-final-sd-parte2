@@ -41,16 +41,17 @@ def peer(peer_info):
                    mpcomm_pb2_grpc.PeerStub)
 
 
-def list_peers(timeout):
-    """Membros atuais do grupo, na ordem de registro.
+def peer_to_dict(peer_info):
+    """PeerInfo (protobuf) -> dict usado pelos módulos de comunicação."""
+    return {"id": peer_info.id, "host": peer_info.host,
+            "udp_port": peer_info.udp_port, "rpc_port": peer_info.rpc_port}
 
-    O id de cada réplica é a posição dela nesta lista.
-    """
+
+def list_peers(timeout):
+    """Membros atuais do grupo, ordenados por id."""
     with group_manager() as stub:
         reply = stub.ListPeers(mpcomm_pb2.Empty(), timeout=timeout)
-    return [{"id": index, "host": p.host, "udp_port": p.udp_port,
-             "rpc_port": p.rpc_port}
-            for index, p in enumerate(reply.peers)]
+    return [peer_to_dict(p) for p in reply.peers]
 
 
 def command_from_proto(message):

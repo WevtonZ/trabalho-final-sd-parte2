@@ -38,7 +38,7 @@ class GroupManagerStub:
         self.Register = channel.unary_unary(
                 '/mpcomm.GroupManager/Register',
                 request_serializer=mpcomm__pb2.PeerInfo.SerializeToString,
-                response_deserializer=mpcomm__pb2.Reply.FromString,
+                response_deserializer=mpcomm__pb2.RegisterReply.FromString,
                 _registered_method=True)
         self.ListPeers = channel.unary_unary(
                 '/mpcomm.GroupManager/ListPeers',
@@ -91,7 +91,7 @@ def add_GroupManagerServicer_to_server(servicer, server):
             'Register': grpc.unary_unary_rpc_method_handler(
                     servicer.Register,
                     request_deserializer=mpcomm__pb2.PeerInfo.FromString,
-                    response_serializer=mpcomm__pb2.Reply.SerializeToString,
+                    response_serializer=mpcomm__pb2.RegisterReply.SerializeToString,
             ),
             'ListPeers': grpc.unary_unary_rpc_method_handler(
                     servicer.ListPeers,
@@ -136,7 +136,7 @@ class GroupManager:
             target,
             '/mpcomm.GroupManager/Register',
             mpcomm__pb2.PeerInfo.SerializeToString,
-            mpcomm__pb2.Reply.FromString,
+            mpcomm__pb2.RegisterReply.FromString,
             options,
             channel_credentials,
             insecure,
