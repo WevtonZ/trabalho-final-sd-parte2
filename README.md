@@ -332,7 +332,7 @@ Application order compared with branch 0:
     position 0: branch 0 applied (2, 0) INTEREST 1%; branch 2 applied (0, 0) DEPOSIT acc 3 100.00
 ```
 
-### AWS (duas regiões) vou pegar essa aqui -g
+### AWS (duas regiões)
 
 A topologia é a mesma da Parte 1: réplicas em `us-east-1` e `us-west-2`, um
 processo por instância, e Group Manager + coordenador numa instância separada.
@@ -426,9 +426,28 @@ comando `0` encerra todos os processos.
 
 ### AWS
 
-*A preencher com a execução nas duas regiões. Colunas sugeridas: operações por
-agência, estados distintos, contas divergentes, pares invertidos e tempo da
-rodada.*
+Configuração executada nas duas regiões (Ubuntu, Python 3.14.4, automatizada via `Makefile` / `aws/lab.sh`):
+
+- **6 réplicas (agências):** 3 em N. Virginia (`us-east-1`, agências `0`, `1` e `2`) e 3 em Oregon (`us-west-2`, agências `3`, `4` e `5`), uma por instância EC2;
+- **Group Manager e coordenador:** em uma instância EC2 separada em `us-east-1`;
+- **Latência medida (RTT TCP, porta 22):** mediana de **0,32 ms** intra-região (`us-east-1`) contra **57,85 ms** entre regiões (`us-east-1` ↔ `us-west-2`), cerca de 180× maior;
+- **Parâmetros:** `WORKLOAD_SEED=7`, `UDP_RETRANSMIT_TIMEOUT=0.3`, `UDP_LOSS_RATE=0.0`, `PEER_SEND_MIN_MS=10`, `PEER_SEND_MAX_MS=100`, 10 contas iniciais de R$ 1000,00.
+
+| Rodada | Operações por agência | Faltando / duplicadas / violações FIFO | Estados distintos | Contas divergentes | Pares invertidos (vs. agência 0) | Aceita × rejeitada diferente | Tempo |
+|---:|---:|---|---:|---:|---|---|---:|
+| 1 | 5 | 0 / 0 / 0 | 3 de 6 | 8 de 10 | 0–46 de 435 (0,0%–10,6%) | 0 | 0,7 s |
+| 2 | 10 | 0 / 0 / 0 | 3 de 6 | 9 de 10 | 1–87 de 1.770 (0,1%–4,9%) | 0 | 1,0 s |
+| 3 | 30 | 0 / 0 / 0 | 4 de 6 | 10 de 10 | 8–271 de 16.110 (0,0%–1,7%) | 0–2 | 2,1 s |
+| 4 | 50 | 0 / 0 / 0 | 4 de 6 | 10 de 10 | 12–450 de 44.850 (0,0%–1,0%) | 0–10 | 3,5 s |
+| 5 | 100 | 0 / 0 / 0 | 6 de 6 | 10 de 10 | 20–992 de 179.700 (0,0%–0,6%) | 0–9 | 6,0 s |
+| 6 | 200 | 0 / 0 / 0 | 6 de 6 | 10 de 10 | 40–1.827 de 719.400 (0,0%–0,3%) | 2–33 | 11,9 s |
+| 7 | 500 | 0 / 0 / 0 | 6 de 6 | 10 de 10 | 106–4.630 de 4.498.500 (0,0%–0,1%) | 8–58 | 29,1 s |
+| 8 | 1000 | 0 / 0 / 0 | 6 de 6 | 10 de 10 | 224–9.492 de 17.997.000 (0,0%–0,1%) | 28–79 | 57,3 s |
+
+- **Confiabilidade e FIFO intactas:** em todas as 8 rodadas (chegando a 6.000 operações aplicadas por réplica e 36.000 pacotes `DATA` enviados na rodada 8), não houve nenhuma operação perdida, duplicada ou fora de ordem FIFO (`retransmissions=0`, `duplicates=0`, `gave_up=0`, `held=0`). O `UDP_RETRANSMIT_TIMEOUT=0.3` absorveu o RTT inter-regional sem reenvios desnecessários.
+- **Divergência imediata e total:** já com apenas 5 operações por agência, 8 das 10 contas divergem; a partir de 30 operações por agência, todas as 10 contas terminam com saldos distintos; a partir de 100 operações por agência, cada uma das 6 réplicas termina com um digest diferente (`6 de 6`).
+- **Efeito da escalabilidade geográfica (intra-região × entre regiões):** comparando com a agência 0 (`us-east-1`), as agências da mesma região (`1` e `2`) mantêm exatamente o mesmo estado até 50 operações por agência (0 a 12 pares invertidos) e chegam a 224–235 inversões na rodada de 1000 operações. Já as agências em `us-west-2` (`3`, `4` e `5`) divergem logo nas posições 0 a 2 em todas as rodadas, acumulando cerca de **40× mais inversões** (8.993 a 9.492 na rodada 8) e até **79 operações aceitas em uma réplica e rejeitadas na outra**.
+- **Escalabilidade do tempo:** o tempo de rodada cresce de forma linear com a carga (de 0,7 s para 5 operações até 57,3 s para 1000 operações por agência), dominado pelo intervalo aleatório entre envios (`10–100 ms`, média ~55 ms/operação).
 
 ## Limitações e próximas partes
 
