@@ -2,3 +2,7 @@ __pycache__/
 *.py[cod]
 replica*_round*.json
 .venv/
+.env
+*.pem
+results/
+
