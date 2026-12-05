@@ -332,7 +332,7 @@ Application order compared with branch 0:
     position 0: branch 0 applied (2, 0) INTEREST 1%; branch 2 applied (0, 0) DEPOSIT acc 3 100.00
 ```
 
-### AWS (duas regiões)
+### AWS (duas regiões) vou pegar essa aqui -g
 
 A topologia é a mesma da Parte 1: réplicas em `us-east-1` e `us-west-2`, um
 processo por instância, e Group Manager + coordenador numa instância separada.
