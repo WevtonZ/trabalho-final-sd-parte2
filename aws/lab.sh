@@ -177,6 +177,17 @@ ssh_run() {
         "${AWS_SSH_USER}@${ip}" "$@"
 }
 
+ssh_bg() {
+    local key="$1" ip="$2"
+    shift 2
+    ssh -n -i "$key" \
+        -o BatchMode=yes \
+        -o StrictHostKeyChecking=accept-new \
+        -o ConnectTimeout=10 \
+        -o ServerAliveInterval=15 \
+        "${AWS_SSH_USER}@${ip}" "$@"
+}
+
 ssh_tty() {
     local key="$1" ip="$2"
     shift 2
@@ -344,8 +355,8 @@ cmd_start() {
     done
 
     info "Iniciando Group Manager no servidor ($AWS_SERVER_IP)..."
-    ssh_run "$AWS_SERVER_SSH_KEY" "$AWS_SERVER_IP" \
-        "cd \"$REMOTE_BASH_DIR\" && LOG_LEVEL=\"$LOG_LEVEL\" nohup .venv/bin/python -u GroupMngr.py > groupmngr.out 2>&1 < /dev/null &"
+    ssh_bg "$AWS_SERVER_SSH_KEY" "$AWS_SERVER_IP" \
+        "cd \"$REMOTE_BASH_DIR\" || exit 1; LOG_LEVEL=\"$LOG_LEVEL\" nohup .venv/bin/python -u GroupMngr.py </dev/null >groupmngr.out 2>&1 &"
 
     # Aguarda o Group Manager subir na porta 5680
     ssh_run "$AWS_SERVER_SSH_KEY" "$AWS_SERVER_IP" "bash -se" <<EOF
@@ -366,8 +377,8 @@ EOF
     for ((i = 0; i < ${#REPLICA_IPS[@]}; i++)); do
         local label="${REPLICA_LABELS[$i]}" region="${REPLICA_REGIONS[$i]}" ip="${REPLICA_IPS[$i]}" key="${REPLICA_KEYS[$i]}"
         printf "  Subindo %-8s (%-9s) %s...\n" "$label" "$region" "$ip"
-        ssh_run "$key" "$ip" \
-            "cd \"$REMOTE_BASH_DIR\" && nohup env \
+        ssh_bg "$key" "$ip" \
+            "cd \"$REMOTE_BASH_DIR\" || exit 1; nohup env \
                 PEER_ADVERTISED_HOST=\"$ip\" \
                 UDP_RETRANSMIT_TIMEOUT=\"$UDP_RETRANSMIT_TIMEOUT\" \
                 UDP_LOSS_RATE=\"$UDP_LOSS_RATE\" \
@@ -377,7 +388,7 @@ EOF
                 BANK_ACCOUNTS=\"$BANK_ACCOUNTS\" \
                 BANK_INITIAL_CENTS=\"$BANK_INITIAL_CENTS\" \
                 LOG_LEVEL=\"$LOG_LEVEL\" \
-                ./aws/run_replica.sh \"$AWS_SERVER_IP\" > replica.out 2>&1 < /dev/null &"
+                ./aws/run_replica.sh \"$AWS_SERVER_IP\" </dev/null >replica.out 2>&1 &"
         # Pequeno intervalo para preservar a ordem de registro dos IDs no Group Manager
         sleep 0.5
     done
