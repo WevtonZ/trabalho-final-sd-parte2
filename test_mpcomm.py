@@ -2,12 +2,14 @@
 
 - transporte (Parte 1b): canal confiável, perda, duplicatas;
 - grupo: ordenação FIFO, fim da rodada, atraso emulado;
-- aplicação (Parte 2): banco, gerador de carga e métricas do coordenador.
+- aplicação (Parte 2): banco, gerador de carga, métricas do coordenador e
+  argumentos do bankClient.
 
 Usam sockets UDP reais na interface de loopback, sem gRPC nem outros
 processos, e terminam em poucos segundos.
 """
 
+import argparse
 import itertools
 import pickle
 import random
@@ -16,6 +18,7 @@ import time
 import unittest
 from socket import AF_INET, SOCK_DGRAM, socket
 
+import bankClient
 import reliableUDP
 import rpcClient
 from bank import Bank, InvalidCommand, validate
@@ -449,6 +452,47 @@ class OrderMetricsTest(unittest.TestCase):
     def test_divergent_accounts(self):
         self.assertEqual(divergent_accounts({0: [1, 2, 3], 1: [1, 5, 3],
                                              2: [1, 2, 4]}), [1, 2])
+
+
+class BankClientTest(unittest.TestCase):
+    """Conversão e validação dos argumentos do bankClient (sem rede)."""
+
+    def test_amounts_and_rates(self):
+        self.assertEqual(bankClient.cents("100"), 10000)
+        self.assertEqual(bankClient.cents("50,25"), 5025)
+        self.assertEqual(bankClient.cents("0.5"), 50)
+        self.assertEqual(bankClient.basis_points("1.5"), 150)
+        for text in ("0", "-3", "1.001", "abc", "inf", "-inf", "nan", "snan"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=text):
+                bankClient.cents(text)
+            with self.assertRaises(argparse.ArgumentTypeError, msg=text):
+                bankClient.basis_points(text)
+
+    def test_address(self):
+        self.assertEqual(bankClient.address("10.0.0.1:5700"),
+                         ("10.0.0.1", 5700))
+        for text in ("10.0.0.1", ":5700", "host:", "host:abc", "host:70000"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=text):
+                bankClient.address(text)
+
+    def test_commands_are_validated_before_sending(self):
+        def command(*argv):
+            return bankClient.build_command(bankClient.parse_args(argv))
+
+        self.assertEqual(command("transfer", "1", "4", "300"),
+                         {"op": "TRANSFER", "account": 1, "target": 4,
+                          "amount": 30000})
+        self.assertEqual(command("interest", "1"),
+                         {"op": "INTEREST", "basis_points": 100})
+        # Valores que não caberiam nos campos int32/int64 do protobuf são
+        # rejeitados aqui, com mensagem, e não como exceção do protobuf.
+        for argv in (("deposit", "99999999999", "10"),
+                     ("deposit", "-1", "10"),
+                     ("deposit", "3", "99999999999999999999"),
+                     ("transfer", "2", "2", "10"),
+                     ("interest", "200")):
+            with self.assertRaises(InvalidCommand, msg=argv):
+                command(*argv)
 
 
 if __name__ == "__main__":

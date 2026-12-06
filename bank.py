@@ -66,7 +66,8 @@ def validate(command, n_accounts):
             raise InvalidCommand(f"{op}: account {normalized[field]} does "
                                  f"not exist (0..{n_accounts - 1})")
     if "amount" in normalized and not 0 < normalized["amount"] <= MAX_AMOUNT:
-        raise InvalidCommand(f"{op}: amount must be positive")
+        raise InvalidCommand(f"{op}: amount must be between 0.01 and "
+                             f"{money(MAX_AMOUNT)}")
     if (op == TRANSFER and normalized["account"] == normalized["target"]):
         raise InvalidCommand("TRANSFER: source and target are the same")
     if (op == INTEREST

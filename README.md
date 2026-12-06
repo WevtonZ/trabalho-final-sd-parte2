@@ -150,6 +150,10 @@ nova política (`TotalOrderDelivery`), sem mudar o transporte nem o banco.
 | `protos/mpcomm.proto` | contrato gRPC; `mpcomm_pb2*.py` são gerados por `gen_proto.sh` |
 | `run_local.sh` | rodadas automáticas locais com um comando |
 | `aws/run_replica.sh` | sobe uma réplica numa instância EC2 |
+| `aws/lab.sh` | automação do laboratório AWS: SSH, deploy, rodadas e coleta dos resultados |
+| `aws/parse_results.py` | gera as tabelas em Markdown a partir da saída do coordenador |
+| `Makefile` | atalhos para os fluxos local (`make test`, `make local`) e AWS (`make aws-*`) |
+| `.env.example` | modelo de configuração do laboratório AWS (copiar para `.env`) |
 | `test_mpcomm.py` | testes automáticos (`python3 -m unittest -v`) |
 
 ## Protocolo
@@ -264,6 +268,14 @@ pip install -r requirements.txt
 Depois de alterar `protos/mpcomm.proto`, rode `sh gen_proto.sh` com o ambiente
 virtual ativado.
 
+O `Makefile` resume os comandos mais usados (`make help` lista todos):
+
+```bash
+make venv                          # cria .venv e instala as dependências
+make test                          # roda os testes automáticos
+make local PEERS=5 OPS=50 ROUNDS=3 # o mesmo que ./run_local.sh 5 50 3
+```
+
 ### Rodadas automáticas com um comando
 
 ```bash
@@ -377,7 +389,7 @@ ambiente. As da Parte 1 (endereços, portas, timeouts, perda simulada) estão na
 python3 -m unittest -v
 ```
 
-São 29 testes, cerca de 6 s, com sockets UDP reais no loopback e sem gRPC:
+São 32 testes, cerca de 6 s, com sockets UDP reais no loopback e sem gRPC:
 
 | Grupo | Verifica |
 |---|---|
@@ -389,6 +401,7 @@ São 29 testes, cerca de 6 s, com sockets UDP reais no loopback e sem gRPC:
 | `BankTest` | depósito e juros não comutam (1111 × 1110); aceitação de saque depende da ordem; transferência conserva o total; comandos inválidos rejeitados sem mudar o estado |
 | `WorkloadTest` | mesma semente gera a mesma carga; operações geradas são válidas |
 | `OrderMetricsTest` | contagem de pares invertidos confere com força bruta; posição da 1ª diferença; contas divergentes |
+| `BankClientTest` | conversão de valores (`50,25`) e taxas; `inf`, `nan`, endereço sem porta e contas ou valores fora do limite rejeitados com mensagem antes do envio |
 
 ### Execução local
 
