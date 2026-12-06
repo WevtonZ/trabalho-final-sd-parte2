@@ -24,33 +24,46 @@ import grpc
 
 import mpcomm_pb2
 import rpcClient
-from bank import money
-from constMP import RPC_CALL_TIMEOUT
+from bank import InvalidCommand, money, validate
+from constMP import BANK_ACCOUNTS, RPC_CALL_TIMEOUT
+
+
+def _hundredths(text, what):
+    """Número decimal positivo com até 2 casas -> inteiro em centésimos.
+
+    Aceita vírgula ou ponto: '100', '100.5' e '100,50'. Rejeita valores não
+    finitos ('inf', 'nan'), que o Decimal aceita mas não viram inteiro.
+    """
+    try:
+        value = Decimal(text.replace(",", "."))
+        if not value.is_finite():
+            raise InvalidOperation
+        value *= 100
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError(f"invalid {what}: {text}") from None
+    if value != value.to_integral_value() or value <= 0:
+        raise argparse.ArgumentTypeError(
+            f"{what} must be positive with at most 2 decimals: {text}")
+    return int(value)
 
 
 def cents(text):
-    """'100', '100.5' ou '100,50' -> centavos (int)."""
-    try:
-        value = Decimal(text.replace(",", "."))
-    except InvalidOperation:
-        raise argparse.ArgumentTypeError(f"invalid amount: {text}") from None
-    value *= 100
-    if value != value.to_integral_value() or value <= 0:
-        raise argparse.ArgumentTypeError(
-            f"amount must be positive with at most 2 decimals: {text}")
-    return int(value)
+    """'100', '100.5' ou '100,50' (reais) -> centavos (int)."""
+    return _hundredths(text, "amount")
 
 
 def basis_points(text):
     """'1.5' (%) -> 150 pontos-base."""
-    try:
-        value = Decimal(text.replace(",", ".")) * 100
-    except InvalidOperation:
-        raise argparse.ArgumentTypeError(f"invalid rate: {text}") from None
-    if value != value.to_integral_value() or value <= 0:
+    return _hundredths(text, "rate")
+
+
+def address(text):
+    """'HOST:PORT' -> (host, porta)."""
+    host, _, port = text.rpartition(":")
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
         raise argparse.ArgumentTypeError(
-            f"rate must be positive with at most 2 decimals: {text}")
-    return int(value)
+            f"expected HOST:PORT (e.g. 127.0.0.1:5700), got: {text}")
+    return host, int(port)
 
 
 def parse_args(argv):
@@ -61,7 +74,7 @@ def parse_args(argv):
     target.add_argument("--branch", type=int, default=0,
                         help="branch (replica) id, resolved via the Group "
                              "Manager (default: 0)")
-    target.add_argument("--address", metavar="HOST:PORT",
+    target.add_argument("--address", metavar="HOST:PORT", type=address,
                         help="gRPC address of the replica")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -85,8 +98,8 @@ def parse_args(argv):
 
 def resolve(args):
     if args.address:
-        host, _, port = args.address.rpartition(":")
-        return {"id": None, "host": host, "rpc_port": int(port)}
+        host, port = args.address
+        return {"id": None, "host": host, "rpc_port": port}
     for peer in rpcClient.list_peers(RPC_CALL_TIMEOUT):
         if peer["id"] == args.branch:
             return peer
@@ -95,17 +108,30 @@ def resolve(args):
 
 
 def build_command(args):
+    """Comando do banco já validado; levanta ``InvalidCommand``.
+
+    A réplica valida de novo ao receber, mas validar aqui dá uma mensagem
+    clara antes de qualquer conexão e evita valores que nem cabem nos campos
+    do protobuf (ex.: conta 99999999999).
+    """
     if args.command == "interest":
-        return {"op": "INTEREST", "basis_points": args.rate}
-    command = {"op": args.command.upper(), "account": args.account,
-               "amount": args.amount}
-    if args.command == "transfer":
-        command["target"] = args.target
-    return command
+        command = {"op": "INTEREST", "basis_points": args.rate}
+    else:
+        command = {"op": args.command.upper(), "account": args.account,
+                   "amount": args.amount}
+        if args.command == "transfer":
+            command["target"] = args.target
+    return validate(command, BANK_ACCOUNTS)
 
 
 def main(argv=None):
     args = parse_args(argv)
+    command = None
+    if args.command not in ("branches", "balance"):
+        try:
+            command = build_command(args)
+        except InvalidCommand as error:
+            sys.exit(f"Invalid operation: {error}")
     try:
         if args.command == "branches":
             for peer in rpcClient.list_peers(RPC_CALL_TIMEOUT):
@@ -117,21 +143,23 @@ def main(argv=None):
         with rpcClient.peer(peer) as stub:
             if args.command == "balance":
                 reply = stub.Query(mpcomm_pb2.Empty(), timeout=RPC_CALL_TIMEOUT)
+                n_accounts = len(reply.balances)
+                if args.account is not None and not 0 <= args.account < n_accounts:
+                    sys.exit(f"Account {args.account} does not exist "
+                             f"(0..{n_accounts - 1})")
                 state = "final" if reply.finished else "current"
                 print(f"Branch {reply.peer_id}, round {reply.experiment_id} "
                       f"({state} state, {reply.applied} operations applied, "
                       f"digest {reply.digest})")
-                accounts = (range(len(reply.balances)) if args.account is None
+                accounts = (range(n_accounts) if args.account is None
                             else [args.account])
                 for account in accounts:
-                    if not 0 <= account < len(reply.balances):
-                        sys.exit(f"Account {account} does not exist")
                     print(f"  account {account:>2}: "
                           f"{money(reply.balances[account]):>12}")
                 return
 
             reply = stub.SubmitCommand(
-                rpcClient.command_to_proto(build_command(args)),
+                rpcClient.command_to_proto(command),
                 timeout=RPC_CALL_TIMEOUT)
             status = "accepted" if reply.accepted else "REJECTED"
             print(f"Operation ({reply.sender},{reply.number}) {status} at "

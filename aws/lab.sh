@@ -532,7 +532,7 @@ cmd_client() {
         quoted="$quoted $(printf '%q' "$arg")"
     done
     ssh_run "$AWS_SERVER_SSH_KEY" "$AWS_SERVER_IP" \
-        "cd \"$REMOTE_BASH_DIR\" && RPC_CALL_TIMEOUT=\"$RPC_CALL_TIMEOUT\" .venv/bin/python bankClient.py$quoted"
+        "cd \"$REMOTE_BASH_DIR\" && RPC_CALL_TIMEOUT=\"$RPC_CALL_TIMEOUT\" BANK_ACCOUNTS=\"$BANK_ACCOUNTS\" .venv/bin/python bankClient.py$quoted"
 }
 
 cmd_logs() {
