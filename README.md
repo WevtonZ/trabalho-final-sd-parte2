@@ -268,7 +268,8 @@ pip install -r requirements.txt
 Depois de alterar `protos/mpcomm.proto`, rode `sh gen_proto.sh` com o ambiente
 virtual ativado.
 
-O `Makefile` resume os comandos mais usados (`make help` lista todos):
+O [`Makefile`](Makefile) automatiza tanto a execução local quanto o laboratório
+na AWS (veja todos os alvos em [Makefile](#makefile) ou rode `make help`):
 
 ```bash
 make venv                          # cria .venv e instala as dependências
@@ -348,7 +349,41 @@ Application order compared with branch 0:
 
 A topologia é a mesma da Parte 1: réplicas em `us-east-1` e `us-west-2`, um
 processo por instância, e Group Manager + coordenador numa instância separada.
-Os Security Groups liberam TCP 5678-5680 e as portas UDP/gRPC das réplicas.
+Os Security Groups liberam TCP 5678–5680, UDP 6789 (ou a porta configurada nas
+réplicas) e SSH (TCP 22) a partir da máquina de controle.
+
+#### Fluxo automatizado (`.env` + `Makefile`)
+
+Todo o ciclo na AWS (deploy, setup de `.venv`, inicialização, rodadas e coleta
+de resultados) é automatizado por [`aws/lab.sh`](aws/lab.sh) via
+[`Makefile`](Makefile), lendo IPs, chaves e parâmetros do arquivo `.env`:
+
+```bash
+# 1. Crie e preencha o .env com os IPs das EC2 e caminhos das chaves .pem
+cp .env.example .env
+chmod 400 ~/.ssh/sua-chave-us-east-1.pem ~/.ssh/sua-chave-us-west-2.pem
+
+# 2. Verifique o SSH em todas as instâncias e meça o RTT entre regiões
+make aws-check
+
+# 3. Primeira vez: envia o código (rsync), cria .venv e instala requirements.txt
+make aws-setup
+
+# 4. Fluxo completo: deploy -> start -> run -> collect -> stop
+make aws-all
+```
+
+Também é possível rodar as etapas separadamente (`make aws-start`,
+`make aws-status`, `make aws-run`, `make aws-collect`, `make aws-stop`) ou
+abrir uma rodada interativa na AWS (`make aws-interactive` num terminal e
+`make aws-client ARGS="--branch 0 deposit 3 100"` em outro). Ao final de
+`aws-collect`, os logs, JSONs das réplicas, `metadata.txt` e a tabela resumo
+`summary.md` (gerada por [`aws/parse_results.py`](aws/parse_results.py)) são
+salvos em `results/<timestamp>/`.
+
+#### Execução manual
+
+Se preferir operar diretamente nas instâncias via SSH, sem `.env`:
 
 ```bash
 # instância do servidor
@@ -363,11 +398,60 @@ GROUPMNGR_ADDR=<ip-publico-do-servidor> python3 bankClient.py --branch 0 deposit
 Entre regiões, use `UDP_RETRANSMIT_TIMEOUT=0.3` nas réplicas. Na AWS não é
 preciso atraso emulado: a latência é a da rede.
 
+### Makefile
+
+O [`Makefile`](Makefile) centraliza os atalhos locais e os comandos do
+laboratório AWS (`make help` exibe a lista resumida):
+
+| Alvo | Categoria | O que faz |
+|---|---|---|
+| `make help` | Local | lista os alvos disponíveis e os valores padrão |
+| `make venv` | Local | cria `.venv` e instala `requirements.txt` |
+| `make test` | Local | executa a suíte de testes (`$(PYTHON) -m unittest -v`) |
+| `make local` | Local | executa `./run_local.sh $(PEERS) $(OPS) $(ROUNDS)` |
+| `make aws-check` | AWS | testa SSH e estado do `.venv` em todas as EC2 e mede RTT (TCP porta 22, 5 amostras) a partir do servidor |
+| `make aws-deploy` | AWS | sincroniza o código para todas as EC2 com `rsync --delete` (exclui `.git`, `.venv`, `.env`, `results`, `*.pem`, logs e JSONs) |
+| `make aws-setup` | AWS | executa `aws-deploy` e cria `.venv` + instala `requirements.txt` em paralelo em todas as EC2 (instala `python3-venv` via `apt-get` se necessário) |
+| `make aws-start` | AWS | encerra processos antigos, limpa logs/JSONs remotos, sobe o Group Manager e inicia as réplicas (`us-east-1` antes de `us-west-2`, para que `us-east-1` fique com os menores IDs), aguardando todas se registrarem |
+| `make aws-status` | AWS | lista as agências registradas no Group Manager (`bankClient.py branches`) |
+| `make aws-run` | AWS | executa `coordinator.py` no servidor com a sequência de rodadas em `AWS_ROUNDS`, exibindo a saída ao vivo e salvando `coordinator.out` |
+| `make aws-collect` | AWS | baixa `coordinator.out`, `groupmngr.out`, `branches.txt`, `replica.out` e `replica*_round*.json` para `results/<timestamp>/`, grava `metadata.txt` (sem chaves) e gera `summary.md` |
+| `make aws-summary` | AWS | gera a tabela Markdown do último `coordinator.out` coletado (ou do caminho informado em `FILE=...`) |
+| `make aws-all` | AWS | fluxo completo: `deploy` → `start` → `run` → `collect` → `stop` |
+| `make aws-interactive` | AWS | abre `coordinator.py` em modo interativo no servidor via SSH (com TTY) |
+| `make aws-client` | AWS | executa `bankClient.py` no servidor com os argumentos passados em `ARGS="..."` |
+| `make aws-logs` | AWS | mostra as últimas 25 linhas de `groupmngr.out` e de `replica.out` de cada instância |
+| `make aws-stop` | AWS | encerra `GroupMngr.py`, `coordinator.py` e `replica.py` em todas as EC2 |
+
+Variáveis aceitas diretamente na chamada do `make`:
+
+| Variável | Padrão | Usada por | Finalidade |
+|---|---|---|---|
+| `PYTHON` | `.venv/bin/python` (ou `python3`) | `test` | interpretador Python usado nos testes |
+| `PEERS` | `3` | `local` | número de réplicas locais |
+| `OPS` | `20` | `local` | operações por agência em cada rodada local |
+| `ROUNDS` | `1` | `local` | número de rodadas locais |
+| `ARGS` | *(vazio)* | `aws-client` | argumentos repassados a `bankClient.py` |
+| `FILE` | *(vazio)* | `aws-summary` | caminho de um `coordinator.out` específico |
+
+Exemplos:
+
+```bash
+make local PEERS=5 OPS=50 ROUNDS=3
+make aws-client ARGS="branches"
+make aws-client ARGS="--branch 0 deposit 3 100"
+make aws-summary FILE=results/20261205-145000/coordinator.out
+AWS_ROUNDS="30 30 30" WORKLOAD_SEED=42 make aws-run
+```
+
 ## Configuração
 
-Todos os valores de `constMP.py` podem ser sobrescritos por variáveis de
-ambiente. As da Parte 1 (endereços, portas, timeouts, perda simulada) estão na
-[documentação da Parte 1](docs/parte1.md#configuração). Novas nesta parte:
+### Variáveis de execução (`constMP.py`)
+
+Todos os valores de [`constMP.py`](constMP.py) podem ser sobrescritos por
+variáveis de ambiente. As da Parte 1 (endereços, portas, timeouts, perda
+simulada) estão na [documentação da Parte 1](docs/parte1.md#configuração). Novas
+nesta parte:
 
 | Variável | Padrão | Lida por | Finalidade |
 |---|---:|---|---|
@@ -380,6 +464,57 @@ ambiente. As da Parte 1 (endereços, portas, timeouts, perda simulada) estão na
 | `PEER_SEND_MIN_MS` / `PEER_SEND_MAX_MS` | `10` / `100` | réplica | pausa entre operações geradas |
 
 `BANK_ACCOUNTS` e `BANK_INITIAL_CENTS` precisam ser iguais em todas as réplicas.
+
+### Arquivo `.env` (laboratório AWS)
+
+Os alvos `make aws-*` carregam a configuração de `.env` na raiz do repositório,
+criado a partir do modelo [`.env.example`](.env.example):
+
+```bash
+cp .env.example .env
+```
+
+O arquivo `.env` (assim como `*.pem` e `results/`) está listado no
+[`.gitignore`](.gitignore) para não ser commitado e também é ignorado pelo
+`rsync` do `make aws-deploy`.
+
+#### Variáveis de infraestrutura e automação
+
+| Variável | Padrão | Obrigatória | Finalidade |
+|---|---|---|---|
+| `AWS_SSH_USER` | `ubuntu` | não | usuário SSH das EC2 (`ubuntu` no Ubuntu, `ec2-user` no Amazon Linux) |
+| `AWS_REMOTE_DIR` | `trabalho-final-sd-parte2` | não | diretório remoto do projeto nas EC2 (relativo ao `$HOME` remoto ou caminho absoluto) |
+| `AWS_US_EAST_1_SSH_KEY` | — | se houver host em `us-east-1` | caminho local da chave `.pem` de `us-east-1` (aceita `~`; use `chmod 400`) |
+| `AWS_US_WEST_2_SSH_KEY` | — | se houver host em `us-west-2` | caminho local da chave `.pem` de `us-west-2` (pode ser a mesma chave) |
+| `AWS_SERVER_REGION` | `us-east-1` | não | região da EC2 do servidor (`us-east-1` ou `us-west-2`); escolhe a chave padrão do servidor |
+| `AWS_SERVER_IP` | — | **sim** | IP público da EC2 que roda Group Manager e coordenador |
+| `AWS_SERVER_SSH_KEY` | chave da `AWS_SERVER_REGION` | não | chave `.pem` dedicada para a EC2 do servidor, caso difira da chave da região |
+| `AWS_US_EAST_1_REPLICA_IPS` | — | ao menos 1 réplica (east ou west) | IPs públicos das réplicas em `us-east-1`, separados por espaço (registradas primeiro) |
+| `AWS_US_WEST_2_REPLICA_IPS` | — | ao menos 1 réplica (east ou west) | IPs públicos das réplicas em `us-west-2`, separados por espaço (registradas em seguida) |
+| `AWS_ROUNDS` | `"5 10 30 50"` | não | quantidade de operações por agência em cada rodada de `make aws-run` / `make aws-all` |
+| `RESULTS_DIR` | `results` | não | diretório local onde `make aws-collect` salva logs, JSONs, `metadata.txt` e `summary.md` |
+
+#### Parâmetros de execução repassados pelo `.env`
+
+O `.env` também aceita os parâmetros de rede, timeout e banco de `constMP.py` —
+`WORKLOAD_SEED` (padrão `7` no `.env.example`), `UDP_RETRANSMIT_TIMEOUT` (`0.3`),
+`UDP_LOSS_RATE` (`0.0`), `PEER_SEND_MIN_MS` (`10`), `PEER_SEND_MAX_MS` (`100`),
+`RPC_CALL_TIMEOUT` (`15`), `RPC_LOG_WAIT_TIMEOUT` (`120`), `BANK_ACCOUNTS`
+(`10`), `BANK_INITIAL_CENTS` (`100000`) e `LOG_LEVEL` (`INFO`) — que o
+`aws/lab.sh` exporta automaticamente ao subir o servidor e as réplicas nas EC2.
+
+#### Sobrescritas pontuais na linha de comando
+
+Sem precisar editar o `.env`, é possível sobrescrever `AWS_ROUNDS`,
+`WORKLOAD_SEED`, `UDP_RETRANSMIT_TIMEOUT`, `UDP_LOSS_RATE` e `LOG_LEVEL`
+diretamente na chamada do `make`, além de escolher outro arquivo de ambiente
+(`ENV_FILE`) ou o nome da pasta de resultados (`RUN_ID`):
+
+```bash
+AWS_ROUNDS="100 200" WORKLOAD_SEED=7 make aws-run
+ENV_FILE=.env.alt make aws-check
+RUN_ID=teste-perda-10pct make aws-collect
+```
 
 ## Resultados
 
